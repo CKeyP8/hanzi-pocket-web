@@ -1,0 +1,14 @@
+name = "hanzi-pocket-ai"
+main = "src/index.js"
+compatibility_date = "2026-01-15"
+
+[ai]
+binding = "AI"
+
+[vars]
+# Comma-separated list of allowed frontend origins (your GitHub Pages origin + local dev)
+ALLOWED_ORIGINS = "https://ckeyp8.github.io,http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174"
+# Primary Cloudflare Workers AI Qwen model (falls back automatically if unavailable)
+QWEN_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8"
+# Fair daily cap per IP for small-group free-tier protection
+DAILY_LIMIT_PER_IP = "60"

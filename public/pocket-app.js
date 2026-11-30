@@ -2,8 +2,10 @@
  'use strict';
  const config=window.HPAppConfig??{};
  const app=document.querySelector('[data-demo-app]'),storageKey=config.storageKey??'hanzi-pocket-preview-state-v2';
+ const ling=window.HanziPocketLinguistics,soupMod=window.HanziPocketSoup;
  const [catalog,earlierStem,csca]=await Promise.all(['hsk-catalog.json','stem-data.json','csca-catalog.json'].map(async file=>{const r=await fetch(new URL(file,document.baseURI));if(!r.ok)throw new Error('Reconnect and reload to finish loading the vocabulary.');return r.json();}));
  const words=[...csca.words,...earlierStem.filter(w=>!csca.legacyIds[w.id]).map(w=>({...w,legacy:true})),...catalog.map(w=>({id:w.id,h:w.hanzi,p:w.pinyin,m:w.meaning,zh:'',en:'',source:'hsk',level:w.level}))],byId=new Map(words.map(w=>[w.id,w]));
+ const byHanzi=new Map();for(const w of words)if(!byHanzi.has(w.h))byHanzi.set(w.h,w);
  const stages=[['beginner','Beginner','初'],['intermediate','Intermediate','中'],['advanced','Advanced','高']];
  const officialDecks=['stem','foundation'].flatMap(track=>[['all','All '+(track==='stem'?'STEM vocabulary':'foundation vocabulary'),'全'],...stages].map(([stage,name,zh])=>({id:track+'-'+stage,name,zh,track,kind:track==='stem'?'CSCA · STEM Chinese':'CSCA · Foundation Chinese',desc:stage==='all'?'Every vocabulary entry in the official '+(track==='stem'?'STEM':'foundation')+' list, with identical character/pronunciation entries combined.':name+' vocabulary from the official CSCA list.',ids:csca.words.filter(w=>w.track===track&&(stage==='all'||w.officialRefs.some(r=>r.stage===stage))).map(w=>w.id)})));
  const hsk=[1,2,3,4,5].map(level=>({id:'hsk-'+level,name:'HSK '+level,kind:'General Chinese',level,zh:['初','知','进','远','深'][level-1],ids:catalog.filter(w=>w.level===level).map(w=>w.id)}));
@@ -11,8 +13,39 @@
  const decks=[...officialDecks,...subjectDecks,...hsk];
  const legacy={h1a:'hsk2026-1',h1b:'hsk2026-2',h2a:'hsk2026-302',h2b:'hsk2026-301',h3a:'hsk2026-501',h3b:'hsk2026-502',h4a:'hsk2026-1002',h4b:'hsk2026-1001',h5a:'hsk2026-2001',h5b:'hsk2026-2002',...csca.legacyIds};
  const quizDefaults=()=>({topic:'everyday',question:null,picked:null,recent:[],totals:{everyday:{total:0,correct:0},stem:{total:0,correct:0}}});
- const defaults=()=>({panel:config.production?'review':'stem',stemTab:'subjects',stemLevel:'all',deck:null,mode:config.production?'normal':'dictation',flashcardMode:'normal',study:false,revealed:false,hint:false,saved:[],customWords:[],groups:[],memberships:{},activeGroup:null,progress:{},queues:{},pocketFilter:'all',lastHskLevel:1,quiz:quizDefaults(),history:[]});
- let state=defaults(),modal=null,detailId=null,editingWord=null,pendingIds=[],editingGroup=null,query='',limit=60,selecting=false,selected=new Set(),message='',audioStatus='',voiceRequest=0,drag=null,blockedUntil=0,preparing=false,practiceRequest=0;
+ const defaults=()=>({
+  panel:config.production?'review':'stem',stemTab:'subjects',stemLevel:'all',deck:null,
+  mode:config.production?'normal':'dictation',flashcardMode:'normal',study:false,revealed:false,hint:false,
+  saved:[],customWords:[],groups:[],memberships:{},activeGroup:null,progress:{},queues:{},
+  pocketFilter:'all',pocketView:'grid',lastHskLevel:1,quiz:quizDefaults(),history:[],
+  theme:'light',aiUrl:'',aiToken:'',
+  sentences:[],sentenceGroups:[],sentenceDeck:'my-all',sentenceRecent:[],
+  soupHsk:2,soupDiff:1,soupSource:'pocket',soupInputMode:'type',soupPool:[],soupStars:{std:0,bonus:0,rounds:0}
+ });
+ let state=defaults(),modal=null,detailId=null,editingWord=null,pendingIds=[],editingGroup=null,editingSentence=null,query='',limit=60,selecting=false,selected=new Set(),message='',audioStatus='',voiceRequest=0,drag=null,blockedUntil=0,preparing=false,practiceRequest=0,drawerOpen=false;
+ // Volatile session state for Daily Sentences & Word Soup
+ let curSentence=null,sentenceRevealed=false,sentenceTokens=[],selectedTokenIdx=null,sentenceView='practice',sentenceIndex=0,translating=false;
+ let curSoup=null,soupRoundIdx=0,soupDraft='',soupPeeked=new Set(),soupShowEx=false,soupChecking=false,soupResult=null,soupPoolIndex=0;
+
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const icon=name=>`<i data-lucide="${name}" aria-hidden="true"></i>`;
+ const btn=(text,action,cls='hp-primary',attrs='')=>`<button type="button" class="${cls}" data-action="${esc(action)}" ${attrs}>${text}</button>`;
+ const object=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
+ const sourceName=w=>w.source==='hsk'?'HSK':w.track==='foundation'?'CSCA foundation':w.source==='stem'?'STEM':'Personal';
+ const mapId=id=>legacy[id]??id;
+ const isOnline=()=>typeof navigator==='undefined'||navigator.onLine!==false;
+ const activeAiUrl=()=>String(state.aiUrl||config.aiWorkerUrl||'').trim().replace(/\/+$/,'');
+ const cleanM=m=>ling?ling.cleanMeaning(m):String(m??'');
+ const starSvg=color=>`<svg viewBox="0 0 24 24" fill="${color}" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+
+ function applyTheme(){
+  const prefersDark=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const resolved=state.theme==='dark'||(state.theme==='system'&&prefersDark)?'dark':'light';
+  document.documentElement.dataset.theme=resolved;
+  const meta=document.querySelector('meta[name="theme-color"]');
+  if(meta)meta.setAttribute('content',resolved==='dark'?'#121720':'#F6F1E8');
+ }
+
  const characterId=h=>'character-'+h;
  function characterIds(ids){const result=new Set();for(const id of ids){const word=byId.get(id);if(!word)continue;for(const h of word.h){if(!/\p{Script=Han}/u.test(h))continue;const cid=characterId(h);if(!byId.has(cid))byId.set(cid,{id:cid,h,p:'',m:'',source:'character'});result.add(cid);}}return [...result];}
  const practiceIds=d=>state.mode==='characters'?characterIds(d.ids):d.ids;
@@ -23,18 +56,14 @@
   if(!config.lookup)throw new Error('The character dictionary is unavailable. Reconnect and reload the app, then try again.');
   await Promise.all(ids.map(async id=>{const card=byId.get(id);if(card.ready)return;const entries=await config.lookup(card.h);card.p=[...new Set(entries.map(e=>e.pinyin))].join(' / ')||'Pronunciation unavailable';card.m=entries.length?entries.map(e=>entries.length>1?e.pinyin+': '+e.meaning:e.meaning).join(' · '):'No standalone dictionary entry. Open full details to see the source word.';card.ready=true;}));
  }
- const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- const icon=name=>`<i data-lucide="${name}" aria-hidden="true"></i>`;
- const btn=(text,action,cls='hp-primary',attrs='')=>`<button type="button" class="${cls}" data-action="${esc(action)}" ${attrs}>${text}</button>`;
- const object=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
- const sourceName=w=>w.source==='hsk'?'HSK':w.track==='foundation'?'CSCA foundation':w.source==='stem'?'STEM':'Personal';
- const mapId=id=>legacy[id]??id;
+
  function cleanQuiz(raw){const q={...quizDefaults(),...object(raw)};q.topic=q.topic==='stem'?'stem':'everyday';q.recent=(Array.isArray(q.recent)?q.recent:[]).filter(v=>typeof v==='string').slice(-100);q.totals={...quizDefaults().totals,...object(q.totals)};for(const topic of ['everyday','stem']){const s=object(q.totals[topic]),total=Math.max(0,Math.floor(Number(s.total)||0));q.totals[topic]={total,correct:Math.max(0,Math.min(total,Math.floor(Number(s.correct)||0)))};}const item=q.question;if(!item||typeof item.text!=='string'||typeof item.pinyin!=='string'||typeof item.answer!=='string'||!Array.isArray(item.choices)||item.choices.length!==4||!item.choices.every(c=>typeof c==='string')||!item.choices.includes(item.answer)||item.topic!==q.topic){q.question=null;q.picked=null;}else q.picked=Number.isInteger(q.picked)&&q.picked>=0&&q.picked<4?q.picked:null;return q;}
+
  function restore(){
-  let raw;try{raw=config.initialPayload??JSON.parse(localStorage.getItem(storageKey)||'null');if(!raw&&!config.production)raw=JSON.parse(localStorage.getItem('codex:visualization-widget-state-v2:'+JSON.stringify(['/hanzi-pocket-preview/','']))||'null');}catch{message='Saved preview data could not be read. Nothing was deleted.';return;}
+  let raw;try{raw=config.initialPayload??JSON.parse(localStorage.getItem(storageKey)||'null');if(!raw&&!config.production)raw=JSON.parse(localStorage.getItem('codex:visualization-widget-state-v2:'+JSON.stringify(['/hanzi-pocket-preview/','']))||'null');}catch{message='Saved data could not be read. Nothing was deleted.';return;}
   const old=raw?.privateContent?.stemDemo?.state??raw?.state;if(!old)return;
   const s={...defaults(),...old};
-  for(const w of Array.isArray(s.customWords)?s.customWords:[]){if(w&&typeof w.id==='string'&&typeof w.h==='string'&&typeof w.p==='string'&&typeof w.m==='string'&&!byId.has(w.id)){const item={...w,source:'personal'};words.push(item);byId.set(item.id,item);}}
+  for(const w of Array.isArray(s.customWords)?s.customWords:[]){if(w&&typeof w.id==='string'&&typeof w.h==='string'&&typeof w.p==='string'&&typeof w.m==='string'&&!byId.has(w.id)){const item={...w,source:'personal'};words.push(item);byId.set(item.id,item);if(!byHanzi.has(item.h))byHanzi.set(item.h,item);}}
   characterIds(words.map(w=>w.id));
   s.customWords=words.filter(w=>w.source==='personal');s.saved=[...new Set((Array.isArray(s.saved)?s.saved:[]).map(mapId).filter(id=>byId.has(id)))];
   s.groups=(Array.isArray(s.groups)?s.groups:[]).filter(g=>g&&typeof g.id==='string'&&typeof g.name==='string');
@@ -42,14 +71,34 @@
   s.progress=Object.fromEntries(Object.entries(object(s.progress)).map(([k,p])=>{const bits=k.split(':');bits[bits.length-1]=mapId(bits.at(-1));return [bits.join(':'),p];}));
   s.queues=Object.fromEntries(Object.entries(object(s.queues)).filter(([,q])=>Array.isArray(q)).map(([k,q])=>[k,[...new Set(q.map(mapId).filter(id=>byId.has(id)))]]));
   s.quiz=cleanQuiz(s.quiz);
-  s.stemTab=s.stemTab==='csca'?'csca':'subjects';s.stemLevel=['all',...stages.map(s=>s[0])].includes(s.stemLevel)?s.stemLevel:'all';
-  s.history=[];s.panel=['review','hsk','stem','pocket','groups','quiz'].includes(s.panel)?s.panel:'stem';s.mode=['normal','characters','dictation'].includes(s.mode)?s.mode:'normal';s.flashcardMode=s.mode==='characters'||s.flashcardMode==='characters'?'characters':'normal';
-  s.pocketFilter=['all','hsk','stem','personal'].includes(s.pocketFilter)?s.pocketFilter:'all';s.activeGroup=s.groups.some(g=>g.id===s.activeGroup)?s.activeGroup:null;
+  s.stemTab=s.stemTab==='csca'?'csca':'subjects';s.stemLevel=['all',...stages.map(st=>st[0])].includes(s.stemLevel)?s.stemLevel:'all';
+  s.history=[];s.panel=['review','hsk','stem','pocket','groups','quiz','sentences','soup'].includes(s.panel)?s.panel:'stem';
+  s.mode=['normal','characters','dictation'].includes(s.mode)?s.mode:'normal';
+  s.flashcardMode=s.mode==='characters'||s.flashcardMode==='characters'?'characters':'normal';
+  s.pocketFilter=['all','hsk','stem','personal'].includes(s.pocketFilter)?s.pocketFilter:'all';
+  s.pocketView=s.pocketView==='list'?'list':'grid';
+  s.activeGroup=s.groups.some(g=>g.id===s.activeGroup)?s.activeGroup:null;
+  s.theme=['light','dark','system'].includes(s.theme)?s.theme:'light';
+  s.aiUrl=typeof s.aiUrl==='string'?s.aiUrl:'';
+  s.aiToken=typeof s.aiToken==='string'?s.aiToken:'';
+  s.sentenceGroups=(Array.isArray(s.sentenceGroups)?s.sentenceGroups:[]).filter(g=>g&&typeof g.id==='string'&&typeof g.name==='string');
+  s.sentences=(Array.isArray(s.sentences)?s.sentences:[]).filter(it=>it&&typeof it.id==='string'&&typeof it.en==='string'&&typeof it.zh==='string').map(it=>({...it,pinyin:String(it.pinyin||''),groupIds:Array.isArray(it.groupIds)?it.groupIds.filter(id=>s.sentenceGroups.some(g=>g.id===id)):[]}));
+  s.sentenceDeck=typeof s.sentenceDeck==='string'?s.sentenceDeck:'my-all';
+  s.sentenceRecent=Array.isArray(s.sentenceRecent)?s.sentenceRecent.filter(v=>typeof v==='string').slice(-60):[];
+  s.soupHsk=Math.max(1,Math.min(5,Number(s.soupHsk)||2));
+  s.soupDiff=Math.max(1,Math.min(3,Number(s.soupDiff)||1));
+  s.soupSource=typeof s.soupSource==='string'?s.soupSource:'pocket';
+  s.soupInputMode=s.soupInputMode==='speak'?'speak':'type';
+  s.soupPool=Array.isArray(s.soupPool)?s.soupPool.filter(it=>it&&typeof it.id==='string'&&typeof it.sentence==='string'&&it.round):[];
+  const ss=object(s.soupStars);s.soupStars={std:Math.max(0,Number(ss.std)||0),bonus:Math.max(0,Number(ss.bonus)||0),rounds:Math.max(0,Number(ss.rounds)||0)};
   if(['math','physics','chemistry','computing','biology','engineering','csca-terms','csca-formulas','csca-lab','csca-data'].includes(s.deck)){s.deck='stem-all';s.panel='stem';s.stemTab='subjects';s.study=false;}
   state=s;if(!deck()){state.deck=null;state.study=false;}
  }
+
  let saving=false,updating=false,updateDismissed=false;
- async function persist(value=state){const payload={format:config.production?'hanzi-pocket':'hanzi-pocket-preview',version:config.production?3:2,state:{...value,history:[]}};if(config.save){await config.save(payload);return;}try{localStorage.setItem(storageKey,JSON.stringify(payload));}catch{throw new Error('Storage is full or unavailable. Export a backup before closing.');}}
+ function persistable(value=state){return {...value,history:[]};}
+ function exportable(value=state){const copy=structuredClone(persistable(value));copy.aiToken='';return copy;}
+ async function persist(value=state){const payload={format:config.production?'hanzi-pocket':'hanzi-pocket-preview',version:config.production?3:2,state:persistable(value)};if(config.save){await config.save(payload);return;}try{localStorage.setItem(storageKey,JSON.stringify(payload));}catch{throw new Error('Storage is full or unavailable. Export a backup before closing.');}}
  const selectedGroups=form=>new FormData(form).getAll('groups').map(String).filter(id=>state.groups.some(g=>g.id===id));
  async function commit(next,done){
   if(saving||updating)return false;saving=true;cancelDrag();const controls=new Map([...app.querySelectorAll('button,input,textarea,select')].map(control=>[control,control.disabled]));
@@ -60,6 +109,7 @@
   catch(error){failure=error instanceof Error?error.message:String(error);return false;}
   finally{saving=false;app.removeAttribute('aria-busy');for(const [control,disabled]of controls)control.disabled=disabled;if(failure&&errorBox?.isConnected){errorBox.textContent=failure+' Your changes are still here. Try saving again.';}else{if(failure)message=failure;render();}}
  }
+
  function updateNotice(){return config.needsUpdate&&!updateDismissed&&!modal&&!state.study?`<section class="hp-update-notice" data-update-notice aria-label="App update" role="status"><strong>An update is available</strong><p>Your words and progress will be kept.</p><div>${btn(updating?'Installing…':'Update now','install-update','hp-primary',updating?'disabled':'')}${btn('Later','update-later','hp-text',updating?'disabled':'')}</div></section>`:'';}
  function syncUpdateNotice(){app.querySelector('[data-update-notice]')?.remove();const notice=updateNotice();if(notice)app.querySelector('.hp-main')?.insertAdjacentHTML('afterbegin',notice);}
  const keyFor=id=>byId.get(id).source+':'+state.mode+':'+id;
@@ -70,66 +120,492 @@
  const queueKey=()=>state.deck+':'+state.mode+(state.deck==='pocket'?':'+state.pocketFilter+':'+(state.activeGroup??'all'):deck()?.subject?':'+state.stemLevel:'');
  function round(d,last){const ids=practiceIds(d),fresh=ids.filter(id=>!state.progress[keyFor(id)]),missed=ids.filter(id=>state.progress[keyFor(id)]&&!state.progress[keyFor(id)].correct),known=ids.filter(id=>state.progress[keyFor(id)]?.correct);const personal=d.id==='pocket'||d.id.startsWith('group:');const q=personal?shuffled(ids):[...shuffled(fresh),...shuffled(missed),...(!fresh.length?shuffled(known):[])];if(q.length>1&&q[0]===last)q.splice(Math.min(12,q.length-1),0,q.shift());return q;}
  function ensureQueue(last){const d=deck();if(!d)return [];const k=queueKey(),scope=practiceIds(d),allowed=new Set(scope);let q=Array.isArray(state.queues[k])?[...new Set(state.queues[k].filter(id=>allowed.has(id)))]:[];if(q.length){const ids=new Set(q);q.push(...shuffled(scope.filter(id=>!state.progress[keyFor(id)]&&!ids.has(id))));}else q=round(d,last);state.queues[k]=q;return q;}
+
+ // Measure word pill HTML + lazy dictionary hydration
+ function measurePillHtml(items){
+  if(!items||!items.length)return '';
+  return `<div class="hp-measure-pill" data-measure-pill><small>Measure word</small>${items.map(it=>`<span><b lang="zh-Hans">${esc(it.h)}</b> <em>${esc(it.p)}</em></span>`).join('<span>·</span>')}</div>`;
+ }
+ function hydrateMeasureWords(hanzi,meaning){
+  if(!ling||!config.lookup)return;
+  const sync=ling.syncMeasureWords(hanzi,meaning);
+  if(sync.length)return;
+  void ling.resolveMeasureWords(hanzi,meaning,config.lookup).then(found=>{
+   if(!found.length)return;
+   for(const slot of app.querySelectorAll(`[data-measure-slot="${CSS.escape(hanzi)}"]`)){
+    if(!slot.querySelector('[data-measure-pill]'))slot.innerHTML=measurePillHtml(found);
+   }
+  });
+ }
+
  const modePicker=()=>`<div class="hp-switch" role="group" aria-label="Practice mode">${btn('Flashcards','mode-normal','',`aria-pressed="${state.mode!=='dictation'}"`)}${btn('Dictation','mode-dictation','',`aria-pressed="${state.mode==='dictation'}"`)}</div>${state.mode!=='dictation'?`<div class="hp-switch hp-flashcard-modes" role="group" aria-label="Flashcard mode">${btn('Classic · words','flashcards-classic','',`aria-pressed="${state.mode==='normal'}"`)}${btn('Characters','flashcards-characters','',`aria-pressed="${state.mode==='characters'}"`)}</div>${state.mode==='characters'?'<p class="hp-note">Individual Chinese characters from this category, shuffled independently. Repeated characters share one card.</p>':''}`:''}${preparing?'<p class="hp-note" role="status">Preparing character flashcards…</p>':''}`;
+
+ function activeModeLabel(){
+  if(state.panel==='sentences')return 'Daily Sentences';
+  if(state.panel==='soup')return 'Word Soup';
+  if(state.panel==='quiz')return 'Listening Quiz';
+  if(state.mode==='dictation')return 'Dictation';
+  return state.mode==='characters'?'Characters':'Flashcards';
+ }
+
+ // Lateral Side Menu (Old/Core Practice at TOP, New Sentence Studio at BOTTOM)
+ function sideDrawer(){
+  const isCore=p=>!['quiz','sentences','soup'].includes(p);
+  return `<div class="hp-drawer-backdrop ${drawerOpen?'is-open':''}" data-drawer-backdrop aria-hidden="${!drawerOpen}">
+   <aside class="hp-drawer" aria-label="Practice modes menu">
+    <div>
+     <div class="hp-row">
+      <div><span class="hp-eyebrow">Hanzi Pocket</span><h2 style="margin-top:2px">Practice Modes</h2></div>
+      ${btn(icon('x'),'menu-close','hp-icon','aria-label="Close menu"')}
+     </div>
+     <div class="hp-drawer-group">
+      <span class="hp-drawer-label">Core Practice</span>
+      <button type="button" class="hp-drawer-item" data-action="drawer-flashcards" ${isCore(state.panel)&&state.mode!=='dictation'?'aria-current="page"':''}>
+       ${icon('layers')}<span><strong>Flashcards</strong><small>Classic words &amp; single characters</small></span>
+      </button>
+      <button type="button" class="hp-drawer-item" data-action="drawer-dictation" ${isCore(state.panel)&&state.mode==='dictation'?'aria-current="page"':''}>
+       ${icon('pen-line')}<span><strong>Dictation</strong><small>Listen &amp; recall characters</small></span>
+      </button>
+      <button type="button" class="hp-drawer-item" data-action="quiz-open" ${state.panel==='quiz'?'aria-current="page"':''}>
+       ${icon('headphones')}<span><strong>Listening Quiz</strong><small>Hear a sentence &amp; pick meaning</small></span>
+      </button>
+     </div>
+     <div class="hp-drawer-group is-new">
+      <span class="hp-drawer-label">Sentence Studio</span>
+      <button type="button" class="hp-drawer-item" data-action="nav-sentences" ${state.panel==='sentences'?'aria-current="page"':''}>
+       ${icon('book-open')}<span><strong>Daily Sentences <span class="hp-new-tag">New</span></strong><small>Your Sentence Pocket · HSK · STEM</small></span>
+      </button>
+      <button type="button" class="hp-drawer-item" data-action="nav-soup" ${state.panel==='soup'?'aria-current="page"':''}>
+       ${icon('sparkles')}<span><strong>Word Soup <span class="hp-new-tag">New</span></strong><small>Pocket words · HSK 1–5 · Diff 1–3</small></span>
+      </button>
+     </div>
+    </div>
+    <div class="hp-drawer-footer">
+     <button type="button" class="hp-drawer-util" data-action="cycle-theme">
+      <span>Theme</span><span class="hp-small">${state.theme==='dark'?'Dark':state.theme==='system'?'System':'Light'}</span>
+     </button>
+     <button type="button" class="hp-drawer-util" data-action="settings">
+      <span>Settings &amp; Backups</span><span class="hp-small">${config.offlineReady?'Offline OK':'Preparing…'}</span>
+     </button>
+    </div>
+   </aside>
+   <div class="hp-drawer-outside" data-action="menu-close"></div>
+  </div>`;
+ }
+
  const nav=()=>`<nav class="hp-nav" aria-label="Main navigation">${[['review','layers','Review'],['hsk','compass','HSK'],['stem','flask-conical','STEM'],['pocket','grid-2x2','My Pocket'],['groups','folders','Groups']].map(([id,i,t])=>btn(icon(i)+t,'nav-'+id,'',state.panel===id?'aria-current="page"':'')).join('')}</nav>`;
+
  function stemHome(){
   const track=state.stemTab==='csca'?'foundation':'stem',coverage=csca.coverage[track],all=decks.find(d=>d.id===track+'-all');
-  const fields=track==='stem'?`<div class="hp-row hp-section-heading"><h2>Choose a field</h2><span class="hp-small">Your study subjects</span></div><div class="hp-grid hp-subject-grid">${csca.subjects.map(subject=>{const d=subjectDecks.find(d=>d.subject===subject.id),s=stats(d);return `<button type="button" class="hp-subject" data-action="deck-${d.id}"><span class="hp-subject-top"><span class="hp-subject-zh" lang="zh-Hans">${esc(subject.zh)}</span>${icon(subject.icon)}</span><h3>${esc(subject.name)}</h3><small>${d.ids.length} words · ${s.seen} seen</small></button>`;}).join('')}</div><p class="hp-note">Subject categories by Hanzi Pocket. A word can belong to several fields; your learning progress is shared.</p>`:'';
-  return `<span class="hp-zh-label" lang="zh-Hans">${track==='stem'?'理科中文':'基础中文'}</span><h1>${track==='stem'?'A language<br>for discovery.':'Build your<br>Chinese foundation.'}</h1><p class="hp-lead">${track==='stem'?'The complete CSCA word list, organised by the subjects you study.':'General and academic Chinese, separate from your science subjects.'}</p><div class="hp-switch" role="group" aria-label="STEM section">${btn('STEM Chinese','tab-subjects','',`aria-pressed="${state.stemTab==='subjects'}"`)}${btn('CSCA foundation','tab-csca','',`aria-pressed="${state.stemTab==='csca'}"`)}</div>${fields}<div class="hp-feature hp-curriculum"><span class="hp-eyebrow">Official vocabulary · ${track==='stem'?'STEM Chinese':'Foundation Chinese'}</span><h2>${coverage.entries.toLocaleString()} source entries.</h2><p class="hp-small">${coverage.terms.toLocaleString()} distinct cards. Every official vocabulary row is included; identical character/pronunciation entries share one card.</p>${btn(icon('grid-2x2')+'Browse all words','deck-'+all.id)}</div><div class="hp-row hp-section-heading"><h2>${track==='stem'?'Browse by difficulty':'Choose a level'}</h2><span class="hp-small">All entries included</span></div>${stages.map(([stage,name,zh])=>{const d=decks.find(v=>v.id===track+'-'+stage),s=stats(d);return `<button class="hp-path" data-action="deck-${d.id}"><span class="hp-subject-zh" lang="zh-Hans">${zh}</span><span class="hp-path-copy"><h3>${name}</h3><p>${coverage.stages[stage].entries.toLocaleString()} source entries · ${d.ids.length.toLocaleString()} cards</p><p>${s.seen} seen in ${modeName().toLowerCase()}</p></span>${icon('arrow-up-right')}</button>`;}).join('')}${btn(icon('headphones')+'Scientific listening quiz','quiz-open-stem','hp-secondary','style="margin-top:20px"')}<p class="hp-note">Source checked 9 Nov 2026. Latest syllabus located: ${esc(csca.syllabusEdition)} edition. <a href="./CSCA-SOURCES.txt">Coverage &amp; official sources</a>.<br>Vocabulary practice with independent English meanings. A full exam and the syllabus’s grammar/expression lessons are separate from these word decks.</p>`;
+  const fields=track==='stem'?`<div class="hp-row hp-section-heading"><h2>Choose a field</h2><span class="hp-small">Your study subjects</span></div><div class="hp-grid hp-subject-grid">${csca.subjects.map(subject=>{const d=subjectDecks.find(d=>d.subject===subject.id),s=stats(d),pct=d.ids.length?Math.round(s.seen/d.ids.length*100):0;return `<button type="button" class="hp-subject" data-action="deck-${d.id}"><span class="hp-subject-top"><span class="hp-subject-zh" lang="zh-Hans">${esc(subject.zh)}</span><span class="hp-small">${pct}%</span></span><h3>${esc(subject.name)}</h3><small>${d.ids.length} words · ${s.seen} seen</small><div class="hp-meter"><span style="width:${pct}%"></span></div></button>`;}).join('')}</div><p class="hp-note">Subject categories by Hanzi Pocket. A word can belong to several fields; your learning progress is shared.</p>`:'';
+  return `<span class="hp-zh-label" lang="zh-Hans">${track==='stem'?'理科中文':'基础中文'}</span><h1>${track==='stem'?'A language<br>for discovery.':'Build your<br>Chinese foundation.'}</h1><p class="hp-lead">${track==='stem'?'The complete CSCA word list, organised by the subjects you study.':'General and academic Chinese, separate from your science subjects.'}</p><div class="hp-switch" role="group" aria-label="STEM section">${btn('STEM Chinese','tab-subjects','',`aria-pressed="${state.stemTab==='subjects'}"`)}${btn('CSCA foundation','tab-csca','',`aria-pressed="${state.stemTab==='csca'}"`)}</div>${fields}<div class="hp-feature hp-curriculum"><span class="hp-eyebrow">Official vocabulary · ${track==='stem'?'STEM Chinese':'Foundation Chinese'}</span><h2>${coverage.entries.toLocaleString()} source entries.</h2><p class="hp-small">${coverage.terms.toLocaleString()} distinct cards. Every official vocabulary row is included; identical character/pronunciation entries share one card.</p>${btn(icon('grid-2x2')+'Browse all words','deck-'+all.id)}</div><div class="hp-row hp-section-heading"><h2>${track==='stem'?'Browse by difficulty':'Choose a level'}</h2><span class="hp-small">All entries included</span></div>${stages.map(([stage,name,zh])=>{const d=decks.find(v=>v.id===track+'-'+stage),s=stats(d),pct=d.ids.length?Math.round(s.seen/d.ids.length*100):0;return `<button class="hp-path" data-action="deck-${d.id}"><span class="hp-subject-zh" lang="zh-Hans">${zh}</span><span class="hp-path-copy"><h3>${name}</h3><p>${coverage.stages[stage].entries.toLocaleString()} source entries · ${d.ids.length.toLocaleString()} cards · ${s.seen} seen</p><div class="hp-meter"><span style="width:${pct}%"></span></div></span>${icon('arrow-up-right')}</button>`;}).join('')}${btn(icon('headphones')+'Scientific listening quiz','quiz-open-stem','hp-secondary','style="margin-top:16px"')}<p class="hp-note">Source checked 9 Nov 2026. Latest syllabus located: ${esc(csca.syllabusEdition)} edition. <a href="./CSCA-SOURCES.txt">Coverage &amp; official sources</a>.</p>`;
  }
- function hskHome(){return `<span class="hp-eyebrow">General Chinese · complete library</span><h1 style="margin-top:10px">A world of words.</h1><p class="hp-lead">All 3,600 HSK entries. New words first, with spaced revisits.</p>${gallery()}<div class="hp-row hp-section-heading"><h2>Browse by level</h2></div>${hsk.map(d=>`<button class="hp-path" data-action="deck-${d.id}"><span class="hp-subject-zh" lang="zh-Hans">${d.zh}</span><span class="hp-path-copy"><h3>${d.name}</h3><p>${d.ids.length} entries · ${stats(d).seen} seen in ${modeName().toLowerCase()}</p></span>${icon('arrow-up-right')}</button>`).join('')}`;}
+
+ function hskHome(){return `<span class="hp-eyebrow">General Chinese · complete library</span><h1 style="margin-top:8px">A world of words.</h1><p class="hp-lead">All 3,600 HSK entries. New words first, with spaced revisits.</p>${gallery()}<div class="hp-row hp-section-heading"><h2>Browse by level</h2></div>${hsk.map(d=>{const s=stats(d),pct=d.ids.length?Math.round(s.seen/d.ids.length*100):0;return `<button class="hp-path" data-action="deck-${d.id}"><span class="hp-subject-zh" lang="zh-Hans">${d.zh}</span><span class="hp-path-copy"><h3>${d.name}</h3><p>${d.ids.length} entries · ${s.seen} seen in ${modeName().toLowerCase()}</p><div class="hp-meter"><span style="width:${pct}%"></span></div></span>${icon('arrow-up-right')}</button>`;}).join('')}`;}
+
  function galleryIds(){return state.panel==='pocket'?savedIds():state.panel==='hsk'&&!state.deck?catalog.map(w=>w.id):deck()?.ids??[];}
  const searchKey=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f\s]/g,'');
+ function wordStatusDot(id){
+  const p=state.progress[keyFor(id)];
+  if(!p)return '';
+  return `<span class="hp-tile-dot ${p.correct?'is-known':'is-missed'}" aria-hidden="true"></span>`;
+ }
  function galleryContent(){
   const allHsk=state.panel==='hsk'&&!state.deck;if(allHsk&&!query.trim())return '<p class="hp-note">Search all levels by characters, pinyin or English meaning.</p>';
   const n=searchKey(query),ids=galleryIds().filter(id=>{const w=byId.get(id);return searchKey(w.h+' '+w.p+' '+w.m).includes(n);});
-  return `<div class="hp-row hp-gallery-tools"><span class="hp-small" role="status">${ids.length} words${allHsk?' across all HSK levels':''}${selecting?' · '+selected.size+' selected':''}</span>${btn(selecting?'Done':'Select','select','hp-text')}</div>${selecting?btn('Add '+selected.size+' to collections','organize','hp-secondary',selected.size?'':'disabled'):''}<div class="hp-word-grid">${ids.slice(0,limit).map(id=>{const w=byId.get(id);return `<button class="hp-word-tile ${allHsk?'hp-hsk-result':''} ${selected.has(id)?'selected':''} ${[...w.h].length>3?'hp-long-word':''}" data-action="word-${esc(id)}" aria-label="${selecting?'Select ':'Open '}${esc(w.h)}${allHsk?', HSK '+w.level:''}" ${selecting?`aria-pressed="${selected.has(id)}"`:''}><span lang="zh-Hans">${esc(w.h)}</span>${allHsk?'<small class="hp-tile-level">HSK '+w.level+'</small>':''}${selecting?`<span class="hp-select-mark">${selected.has(id)?'✓':''}</span>`:''}</button>`;}).join('')}</div>${!ids.length?'<p class="hp-note">'+(query.trim()?'No words match your search. Try different characters, pinyin or a meaning.':'No words here yet. Save a word or add your own.')+'</p>':''}${ids.length>limit?btn('Show more words','more','hp-secondary','style="margin-top:16px"'):''}`;
+  const showList=state.panel==='pocket'&&state.pocketView==='list'&&!selecting;
+  const viewToggle=state.panel==='pocket'&&!selecting?btn(state.pocketView==='list'?'Grid':'List','toggle-pocket-view','hp-text'):'';
+  const itemsHtml=showList
+   ?`<div class="hp-word-list">${ids.slice(0,limit).map(id=>{const w=byId.get(id),p=state.progress[keyFor(id)];return `<button class="hp-word-row" data-action="word-${esc(id)}"><span class="hp-word-row-left"><span class="hp-word-row-zh" lang="zh-Hans">${esc(w.h)}</span><span class="hp-word-row-meta"><strong>${esc(w.p)}</strong><small>${esc(cleanM(w.m))}</small></span></span>${p?`<span class="hp-tile-dot ${p.correct?'is-known':'is-missed'}" style="position:static"></span>`:''}</button>`;}).join('')}</div>`
+   :`<div class="hp-word-grid">${ids.slice(0,limit).map(id=>{const w=byId.get(id);return `<button class="hp-word-tile ${allHsk?'hp-hsk-result':''} ${selected.has(id)?'selected':''} ${[...w.h].length>3?'hp-long-word':''}" data-action="word-${esc(id)}" aria-label="${selecting?'Select ':'Open '}${esc(w.h)}${allHsk?', HSK '+w.level:''}" ${selecting?`aria-pressed="${selected.has(id)}"`:''}><span lang="zh-Hans">${esc(w.h)}</span>${!selecting&&!allHsk?wordStatusDot(id):''}${allHsk?'<small class="hp-tile-level">HSK '+w.level+'</small>':''}${selecting?`<span class="hp-select-mark">${selected.has(id)?'✓':''}</span>`:''}</button>`;}).join('')}</div>`;
+  return `<div class="hp-row hp-gallery-tools"><span class="hp-small" role="status">${ids.length} words${allHsk?' across all HSK levels':''}${selecting?' · '+selected.size+' selected':''}</span><div style="display:flex;gap:12px">${viewToggle}${btn(selecting?'Done':'Select','select','hp-text')}</div></div>${selecting?btn('Add '+selected.size+' to collections','organize','hp-secondary',selected.size?'':'disabled'):''}${itemsHtml}${!ids.length?'<p class="hp-note">'+(query.trim()?'No words match your search. Try different characters, pinyin or a meaning.':'No words here yet. Save a word or add your own.')+'</p>':''}${ids.length>limit?btn('Show more words','more','hp-secondary','style="margin-top:14px"'):''}`;
  }
  const gallery=()=>{const allHsk=state.panel==='hsk'&&!state.deck;return `<label class="hp-search">${icon('search')}<input type="search" aria-label="${allHsk?'Search all HSK levels':'Search vocabulary'}" placeholder="${allHsk?'Search all HSK levels':'Characters, pinyin, meaning'}" value="${esc(query)}"></label><div data-gallery>${galleryContent()}</div>`;};
+
  function subjectLevels(d){if(!d.subject)return '';const full=subjectDecks.find(v=>v.id===d.id);return `<div class="hp-level-filter"><label for="hp-stem-level">Difficulty</label><select id="hp-stem-level" data-stem-level>${[['all','All levels'],...stages].map(([stage,name])=>{const count=full.ids.filter(id=>stage==='all'||byId.get(id).officialRefs.some(r=>r.stage===stage)).length;return `<option value="${stage}" ${state.stemLevel===stage?'selected':''}>${name} · ${count} words</option>`;}).join('')}</select></div>`;}
- function selectedDeck(){const d=deck(),s=stats(d);return `${btn(icon('arrow-left')+(state.panel==='hsk'?'All HSK levels':'Back to '+(state.stemTab==='csca'?'CSCA foundation':'STEM Chinese')),'close-deck','hp-text hp-back')}<span class="hp-eyebrow">${esc(d.kind)}</span><h1 style="margin-top:9px">${esc(d.name)}</h1>${d.desc?`<p class="hp-lead">${esc(d.desc)}</p>`:''}${subjectLevels(d)}${modePicker()}<div class="hp-counts"><div><strong>${s.fresh}</strong><span>New</span></div><div><strong>${s.missed}</strong><span>To revisit</span></div><div><strong>${s.seen}</strong><span>Seen in this mode</span></div></div>${btn(icon('play')+(s.seen?'Continue ':'Start ')+(state.mode==='dictation'?'dictation':state.mode==='characters'?'character flashcards':'flashcards'),'start','hp-primary','style="margin-top:18px" '+(d.ids.length?'':'disabled'))}<div class="hp-row hp-section-heading"><h2>The character gallery</h2><span class="hp-small">${d.ids.length} entries</span></div>${gallery()}`;}
+ function selectedDeck(){const d=deck(),s=stats(d);return `${btn(icon('arrow-left')+(state.panel==='hsk'?'All HSK levels':'Back to '+(state.stemTab==='csca'?'CSCA foundation':'STEM Chinese')),'close-deck','hp-text hp-back')}<span class="hp-eyebrow">${esc(d.kind)}</span><h1 style="margin-top:8px">${esc(d.name)}</h1>${d.desc?`<p class="hp-lead">${esc(d.desc)}</p>`:''}${subjectLevels(d)}${modePicker()}<div class="hp-counts"><div><strong>${s.fresh}</strong><span>New</span></div><div><strong>${s.missed}</strong><span>To revisit</span></div><div><strong>${s.seen}</strong><span>Seen in this mode</span></div></div>${btn(icon('play')+(s.seen?'Continue ':'Start ')+(state.mode==='dictation'?'dictation':state.mode==='characters'?'character flashcards':'flashcards'),'start','hp-primary','style="margin-top:16px" '+(d.ids.length?'':'disabled'))}<div class="hp-row hp-section-heading"><h2>The character gallery</h2><span class="hp-small">${d.ids.length} entries</span></div>${gallery()}`;}
+
  function pocket(){const g=state.groups.find(g=>g.id===state.activeGroup),ids=savedIds();return `${g?btn(icon('arrow-left')+'All collections','nav-groups','hp-text hp-back'):''}<div class="hp-row"><h1>${esc(g?.name??'My Pocket')}.</h1>${btn(icon('plus'),'new-word','hp-icon','aria-label="Add your own word"')}</div><p class="hp-lead">${g?'Your personal selection. Practise only this category.':'HSK, STEM and your own words, in one personal library.'}</p><div class="hp-switch" role="group" aria-label="Pocket vocabulary source">${[['all','All'],['hsk','HSK'],['stem','STEM'],['personal','Personal']].map(([id,t])=>btn(t,'filter-'+id,'',`aria-pressed="${state.pocketFilter===id}"`)).join('')}</div>${modePicker()}${btn(icon('play')+(g?'Practise this collection':'Review My Pocket'),g?'start-group-'+g.id:'start-pocket','hp-primary',ids.length?'':'disabled')}<div class="hp-row hp-section-heading"><h2>Your collections</h2>${btn(icon('plus')+'New','new-group','hp-text')}</div><div class="hp-group-chips">${btn('All saved','group-all','hp-chip',g?'':'aria-pressed="true"')}${state.groups.map(v=>btn(esc(v.name),'group-'+v.id,'hp-chip',v.id===g?.id?'aria-pressed="true"':'')).join('')}</div>${g?btn('Add words from My Pocket','add-group-words-'+g.id,'hp-text'):''}<div class="hp-row hp-section-heading"><h2>${g?'In this collection':'Your character gallery'}</h2>${btn('Backup','backup','hp-text')}</div>${gallery()}`;}
+
  function cover(g){const ids=state.saved.filter(id=>(state.memberships[id]??[]).includes(g.id));return `<span class="hp-album-cover">${ids.length?ids.slice(0,4).map(id=>`<span lang="zh-Hans">${esc(byId.get(id).h)}</span>`).join(''):'<span lang="zh-Hans">集</span>'}</span>`;}
  function groups(){return `<div class="hp-row"><h1>Your collections.</h1>${btn(icon('plus'),'new-group','hp-icon','aria-label="Create collection"')}</div><p class="hp-lead">Mix HSK words, STEM terms and your own entries. A word can belong to several collections.</p>${state.groups.length?`<div class="hp-albums">${state.groups.map(g=>{const c=state.saved.filter(id=>(state.memberships[id]??[]).includes(g.id)).length;return `<article><button class="hp-album-open" data-action="group-${esc(g.id)}">${cover(g)}<h3>${esc(g.name)}</h3><span class="hp-small">${c} words</span></button><div class="hp-row">${btn(icon('play')+'Practise','start-group-'+g.id,'hp-text',c?'':'disabled')}${btn(icon('ellipsis'),'edit-group-'+g.id,'hp-icon',`aria-label="Edit ${esc(g.name)}"`)}</div></article>`;}).join('')}</div>`:`<div class="hp-empty"><span lang="zh-Hans">集</span><h2>Make it your collection.</h2><p>Class notes, travel, physics, favourite verbs.<br>Choose a name and start collecting.</p>${btn('Create a collection','new-group')}</div>`}`;}
+
  function listeningQuiz(){
   const q=state.quiz,s=q.totals[q.topic],item=q.question,answered=q.picked!==null;
   const picker=`<div class="hp-switch" role="group" aria-label="Listening topic">${btn('Everyday Chinese','quiz-topic-everyday','',`aria-pressed="${q.topic==='everyday'}"`)}${btn('Scientific Chinese','quiz-topic-stem','',`aria-pressed="${q.topic==='stem'}"`)}</div>`;
-  const top=`${btn(icon('arrow-left')+'Back to Review','nav-review','hp-text hp-back')}<span class="hp-eyebrow">Listening practice</span><h1 style="margin-top:9px">${item?'Listen &amp; choose.':'Listen. Imagine.<br>Understand.'}</h1>${item?'':'<p class="hp-lead">Changing sentences, one clear idea at a time.</p>'}${picker}`;
-  if(!item)return top+`<div class="hp-feature"><span class="hp-eyebrow">Fresh combinations, on your device</span><h2>More than a word.</h2><p class="hp-small">Listen to a sentence and choose its meaning. Characters and pinyin appear after you answer.</p>${btn(icon('headphones')+'Start listening','quiz-start')}</div><p class="hp-note">Values, people, actions and contexts change. The last 100 sentences are kept out of the next draw. These are original practice sentences, with a Mandarin voice on your device.</p>${s.total?`<p class="hp-note">${s.correct} correct out of ${s.total} in this topic.</p>`:''}`;
+  const top=`${btn(icon('arrow-left')+'Back to Review','nav-review','hp-text hp-back')}<span class="hp-eyebrow">Listening practice</span><h1 style="margin-top:8px">${item?'Listen &amp; choose.':'Listen. Imagine.<br>Understand.'}</h1>${item?'':'<p class="hp-lead">Changing sentences, one clear idea at a time.</p>'}${picker}`;
+  if(!item)return top+`<div class="hp-feature"><span class="hp-eyebrow">Fresh combinations, on your device</span><h2>More than a word.</h2><p class="hp-small">Listen to a sentence and choose its meaning. Characters and pinyin appear after you answer.</p>${btn(icon('headphones')+'Start listening','quiz-start')}</div><p class="hp-note">Values, people, actions and contexts change. The last 100 sentences are kept out of the next draw.</p>${s.total?`<p class="hp-note">${s.correct} correct out of ${s.total} in this topic.</p>`:''}`;
   return top+`<section class="hp-listening" aria-label="Sentence listening quiz"><div class="hp-row"><span class="hp-eyebrow">Choose the meaning</span><span class="hp-small">${s.correct} / ${s.total} correct</span></div><div class="hp-quiz-audio">${btn(icon('volume-2')+'Play sentence','quiz-play','hp-primary')}${btn(icon('turtle')+'Slow','quiz-slow','hp-secondary')}</div>${audioStatus?`<p class="hp-audio-status" role="status">${esc(audioStatus)}</p>`:''}<div class="hp-quiz-choices" aria-label="Answer choices">${item.choices.map((choice,i)=>{const right=answered&&choice===item.answer,wrong=answered&&q.picked===i&&!right;return btn(`<span class="hp-choice-letter">${String.fromCharCode(65+i)}</span><span>${esc(choice)}${right?'<strong>Correct answer</strong>':wrong?'<strong>Your answer</strong>':''}</span>`,'quiz-choice-'+i,'hp-quiz-choice'+(right?' is-correct':wrong?' is-incorrect':''),answered?'disabled':'');}).join('')}</div>${answered?`<div class="hp-quiz-feedback" role="status"><h2>${item.choices[q.picked]===item.answer?'You heard it.':'Listen once more.'}</h2><p class="hp-quiz-chinese" lang="zh-Hans">${esc(item.text)}</p><p class="hp-small">${esc(item.pinyin)}</p><p>${esc(item.answer)}</p></div>${btn('Next sentence'+icon('arrow-right'),'quiz-next','hp-primary')}`:'<p class="hp-note">Replay as often as you like. Choose an answer to reveal the sentence.</p>'}</section>`;
  }
- function openQuiz(topic){stopAudio();state.panel='quiz';state.study=false;state.deck=null;state.history=[];modal=null;audioStatus='';resetView();if(topic&&state.quiz.topic!==topic){state.quiz.topic=topic;state.quiz.question=null;state.quiz.picked=null;}finish();}
+ function openQuiz(topic){stopAudio();state.panel='quiz';state.study=false;state.deck=null;state.history=[];modal=null;drawerOpen=false;audioStatus='';resetView();if(topic&&state.quiz.topic!==topic){state.quiz.topic=topic;state.quiz.question=null;state.quiz.picked=null;}finish();}
  function nextQuiz(){try{stopAudio();const q=state.quiz;q.question=window.HPListening.generate(q.topic,q.recent);q.recent=[...q.recent,q.question.id].slice(-100);q.picked=null;audioStatus='';finish();app.querySelector('.hp-listening')?.scrollIntoView?.({block:'start',behavior:'instant'});void speakQuiz();}catch(e){message=e.message;render();}}
  function speakQuiz(slow=false){const item=state.quiz.question;if(item)return speakText(item.text,()=>state.panel==='quiz'&&state.quiz.question?.id===item.id,slow);}
- function review(){return `<span class="hp-eyebrow">Daily practice</span><h1 style="margin-top:10px">Your daily<br>Chinese ritual.</h1><p class="hp-lead">Your own words, with room to keep exploring.</p>${modePicker()}<div class="hp-feature"><span class="hp-eyebrow">Listen in context</span><h2>A fresh sentence.</h2><p class="hp-small">Hear changing sentences and choose what they mean.</p>${btn(icon('headphones')+'Listening quiz','quiz-open')}</div><div class="hp-feature"><span class="hp-eyebrow">My Pocket</span><h2>${state.saved.length} saved words</h2><p class="hp-small">Review your Pocket, then continue in your last HSK level.</p>${btn(icon('play')+'Start practice','review-pocket','hp-primary',state.saved.length?'':'disabled')}</div><div class="hp-row hp-section-heading"><h2>Your collections</h2>${btn('See all','nav-groups','hp-text')}</div>${state.groups.slice(0,3).map(g=>btn(esc(g.name),'group-'+g.id,'hp-secondary','style="margin-bottom:9px"')).join('')||btn('Create your first collection','new-group','hp-secondary')}<div class="hp-row hp-section-heading"><h2>Keep discovering</h2></div>${btn('HSK 1–5','nav-hsk','hp-secondary')}${btn('STEM & CSCA','nav-stem','hp-secondary','style="margin-top:10px"')}`;}
- function study(){
-  const d=deck(),w=byId.get(ensureQueue()[0]);if(!w){state.study=false;return pocket();}const dict=state.mode==='dictation',s=stats(d),original=sourceWord(w),saved=state.saved.includes(original.id);
-  const face=state.revealed?`<span class="hp-hanzi" lang="zh-Hans">${esc(w.h)}</span><span class="hp-pinyin">${esc(w.p)}</span><span class="hp-meaning">${esc(w.m)}</span><span class="hp-tap-label">Tap for full details</span>`:dict?`<span class="hp-pinyin">${esc(w.p)}</span><span class="hp-hidden-answer" aria-hidden="true">···</span><span class="hp-tap-label">Tap anywhere to reveal</span>`:`<span class="hp-hanzi" lang="zh-Hans">${esc(w.h)}</span><span class="hp-tap-label">Tap anywhere to reveal</span>`;
-  return `<section class="hp-study" aria-label="${modeName()} practice"><header class="hp-study-header">${btn(icon('arrow-left'),'leave','hp-icon','aria-label="Leave practice"')}<div class="hp-study-title">${esc(d.name)}<small>${modeName()} · ${s.fresh} new · ${s.missed} to revisit</small></div>${btn(icon(saved?'bookmark-check':'bookmark')+(saved?'Saved':state.mode==='characters'?'Save word':'Save'),'save-current','hp-save',saved?'disabled':'')}</header><div class="hp-study-body"><span class="hp-prompt-type">${state.revealed?'The answer':dict?'Listen & recall the characters':state.mode==='characters'?'Recognise this character':'Recognise the characters'}</span><button class="hp-reveal ${state.revealed?'hp-answer':''}" data-action="reveal" aria-label="${state.revealed?esc(w.h+', '+w.p+', '+w.m):dict?esc(w.p+'. Reveal the characters'):'Reveal pinyin and meaning'}">${face}</button>${dict||state.revealed?`<div class="hp-audio">${btn(icon('volume-2')+'Listen','listen','hp-text')}${btn('Slow','slow','hp-text')}${dict&&!state.revealed?btn(state.hint?'Hide hint':'Meaning hint','hint','hp-text'):''}</div>`:''}${state.hint&&!state.revealed?`<p class="hp-small">${esc(w.m)}</p>`:''}${audioStatus?`<p class="hp-audio-status" role="status">${esc(audioStatus)}</p>`:''}${state.revealed&&w.zh?`<div class="hp-example"><span lang="zh-Hans">${esc(w.zh)}</span><p>${esc(w.en)}</p></div>`:''}${state.revealed?'<div class="hp-study-tools">'+btn(icon('pen-line')+'Strokes','strokes-current','hp-text')+btn(state.mode==='characters'?'Add source word to a collection':'Add to a collection','organize-current','hp-text')+'</div>':''}</div><footer class="hp-study-footer"><p class="hp-study-hint">${state.revealed?'Swipe left if correct · right to revisit':'Recall first. Reveal when you’re ready.'}</p><div class="hp-answer-actions">${btn(icon('arrow-left')+'Correct','correct','hp-correct',state.revealed?'':'disabled')}${btn(icon('undo-2')+'Undo','undo','hp-undo',state.history.length?'':'disabled')}${btn('Incorrect'+icon('arrow-right'),'incorrect','hp-incorrect',state.revealed?'':'disabled')}</div></footer></section>`;
+
+ // --- DAILY SENTENCES + SENTENCE POCKET ---
+ function sentenceDeckMeta(){
+  if(state.sentenceDeck==='my-all')return {id:'my-all',name:'All My Sentences',desc:'Your personal Sentence Pocket'};
+  if(state.sentenceDeck==='auto-hsk')return {id:'auto-hsk',name:'HSK Everyday',desc:'Unlimited auto-generated HSK sentences'};
+  if(state.sentenceDeck==='auto-stem')return {id:'auto-stem',name:'STEM & CSCA',desc:'Unlimited auto-generated science sentences'};
+  if(state.sentenceDeck==='auto-mix')return {id:'auto-mix',name:'Mix Everything',desc:'My Sentences + HSK + STEM'};
+  if(state.sentenceDeck.startsWith('sgroup:')){
+   const g=state.sentenceGroups.find(v=>v.id===state.sentenceDeck.slice(7));
+   if(g)return {id:state.sentenceDeck,name:g.name,desc:'Sentence collection'};
+  }
+  state.sentenceDeck='my-all';
+  return {id:'my-all',name:'All My Sentences',desc:'Your personal Sentence Pocket'};
  }
- function wordSource(w){if(w.officialRefs){const refs=w.officialRefs.map(r=>`${stages.find(v=>v[0]===r.stage)[1]} #${r.printedRow}`).join(' · '),url=csca.sources.find(s=>s.key===w.track).url,fields=w.subjects?.map(id=>csca.subjects.find(s=>s.id===id).name).join(' · ');return `<p class="hp-small">Official CSCA ${w.track==='stem'?'STEM':'foundation'} list · ${esc(refs)}${fields?'<br>Study fields: '+esc(fields):''}<br>English: ${esc(w.meaningSource)} · <a href="${esc(url)}" target="_blank" rel="noreferrer">Source PDF</a></p>`;}return w.legacy?'<p class="hp-small">Kept from your earlier preview saves. Outside the official CSCA vocabulary decks.</p>':'';}
+ function personalSentencePool(){
+  if(state.sentenceDeck.startsWith('sgroup:')){
+   const gid=state.sentenceDeck.slice(7);
+   return state.sentences.filter(s=>(s.groupIds||[]).includes(gid));
+  }
+  return state.sentences;
+ }
+ function loadNextSentence(){
+  stopAudio();sentenceRevealed=false;sentenceTokens=[];selectedTokenIdx=null;audioStatus='';
+  const id=state.sentenceDeck;
+  if(id==='my-all'||id.startsWith('sgroup:')){
+   const pool=personalSentencePool();
+   if(!pool.length){curSentence=null;return;}
+   curSentence={...pool[sentenceIndex%pool.length],tag:sentenceDeckMeta().name};
+   sentenceIndex++;
+  }else if(id==='auto-mix'){
+   const pool=state.sentences;
+   if(pool.length&&Math.random()<0.45){
+    curSentence={...pool[Math.floor(Math.random()*pool.length)],tag:'My Sentence'};
+   }else{
+    curSentence=soupMod?soupMod.generateDailySentence(Math.random()<0.5?'hsk':'stem',state.sentenceRecent):null;
+   }
+  }else{
+   const topic=id==='auto-stem'?'stem':'hsk';
+   curSentence=soupMod?soupMod.generateDailySentence(topic,state.sentenceRecent):null;
+  }
+  if(curSentence?.zh)state.sentenceRecent=[...state.sentenceRecent,curSentence.zh].slice(-60);
+ }
+ async function revealSentence(){
+  if(!curSentence||sentenceRevealed)return;
+  sentenceRevealed=true;
+  if(ling){
+   sentenceTokens=await ling.segmentSentence(curSentence.zh,byHanzi,config.lookup);
+   if(!curSentence.pinyin)curSentence.pinyin=sentenceTokens.map(t=>t.plain?t.h:(t.p||t.h)).join(' ').replace(/\s+([，。！？、；：,.!?;:])/g,'$1');
+  }else{
+   sentenceTokens=[{h:curSentence.zh,p:curSentence.pinyin||'',m:curSentence.en,plain:false}];
+  }
+  render();
+ }
+ function sentencesPanel(){
+  const meta=sentenceDeckMeta();
+  if(sentenceView==='practice'&&!curSentence)loadNextSentence();
+  const top=`
+   <div class="hp-deck-bar">
+    <button type="button" class="hp-deck-picker" data-action="open-sentence-decks">
+     <div><small>Practicing Deck</small><strong>${esc(meta.name)}</strong></div>
+     ${icon('chevron-down')}
+    </button>
+    <button type="button" class="hp-add-pill" data-action="open-add-sentence">${icon('plus')}Add</button>
+   </div>
+   <div class="hp-switch" style="margin:0 0 14px" role="group" aria-label="Sentence view">
+    ${btn('Practice','sentence-view-practice','',`aria-pressed="${sentenceView==='practice'}"`)}
+    ${btn(`Sentence Pocket (${state.sentences.length})`,'sentence-view-manage','',`aria-pressed="${sentenceView==='manage'}"`)}
+   </div>`;
+
+  if(sentenceView==='manage'){
+   return top+(state.sentences.length
+    ?`<div class="hp-row" style="margin-bottom:10px"><span class="hp-small">Stored on device &amp; included in backups</span>${btn(icon('plus')+'New collection','new-sgroup','hp-text')}</div>`
+     +state.sentences.map(s=>`<article class="hp-sentence-item"><div class="hp-row"><strong style="font-size:13px">${esc(s.en)}</strong><div style="display:flex;gap:4px">${btn(icon('pencil'),'edit-sentence-'+s.id,'hp-icon','aria-label="Edit sentence"')}${btn(icon('trash-2'),'delete-sentence-'+s.id,'hp-icon hp-danger','aria-label="Delete sentence"')}</div></div><div class="hp-zh" lang="zh-Hans">${esc(s.zh)}</div>${s.pinyin?`<div class="hp-small">${esc(s.pinyin)}</div>`:''}</article>`).join('')
+    :`<div class="hp-empty"><span lang="zh-Hans">句</span><h2>Your Sentence Pocket is empty.</h2><p>Add sentences in English or Chinese—translate online when connected, edit freely, and practice offline anytime.</p>${btn(icon('plus')+'Add your first sentence','open-add-sentence')}</div>`);
+  }
+
+  if(!curSentence){
+   return top+`<div class="hp-empty"><span lang="zh-Hans">句</span><h2>No sentences in ${esc(meta.name)} yet.</h2><p>Add your own sentence, or pick an auto-generated HSK / STEM deck from the menu above.</p>${btn(icon('plus')+'Add a sentence','open-add-sentence')}${btn('Practice HSK Everyday instead','pick-sdeck-auto-hsk','hp-secondary','style="margin-top:10px"')}</div>`;
+  }
+
+  const selTok=selectedTokenIdx!==null?sentenceTokens[selectedTokenIdx]:null;
+  const matchedExisting=selTok?(byHanzi.get(selTok.h)||(selTok.wordId?byId.get(selTok.wordId):null)):null;
+  const tokSaved=matchedExisting&&state.saved.includes(matchedExisting.id);
+
+  return top+`
+   <section class="hp-sentence-card" data-sentence-card aria-label="Sentence flashcard">
+    <div class="hp-row"><span class="hp-eyebrow">${esc(curSentence.tag||meta.name)}</span><span class="hp-small">${sentenceRevealed?'Tap any word to save':'Tap card to reveal'}</span></div>
+    <div data-action="sentence-reveal" style="cursor:pointer;padding:12px 0">
+     <p class="hp-sentence-en">“${esc(curSentence.en)}”</p>
+     ${sentenceRevealed?`
+      <div class="hp-sentence-reveal">
+       <div class="hp-token-flow">${sentenceTokens.map((t,i)=>t.plain
+        ?`<span class="hp-token"><small>&nbsp;</small><span lang="zh-Hans">${esc(t.h)}</span></span>`
+        :`<button type="button" class="hp-token is-word ${selectedTokenIdx===i?'is-selected':''}" data-action="sentence-token-${i}"><small>${esc(t.p||'')}</small><span lang="zh-Hans">${esc(t.h)}</span></button>`).join('')}</div>
+      </div>`
+      :`<p class="hp-small" style="text-align:center;margin-top:16px">Guess the Chinese first, then tap anywhere to reveal characters and pinyin.</p>`}
+    </div>
+    ${audioStatus?`<p class="hp-audio-status" role="status">${esc(audioStatus)}</p>`:''}
+    <div class="hp-row" style="border-top:1px solid var(--hp-line);padding-top:12px">
+     <div style="display:flex;gap:8px">${btn(icon('volume-2')+'Listen','sentence-listen','hp-text')}${btn('Slow','sentence-slow','hp-text')}</div>
+     ${btn('Next sentence'+icon('arrow-right'),'sentence-next','hp-primary','style="width:auto;min-height:42px;padding:8px 16px"')}
+    </div>
+   </section>
+   ${sentenceRevealed&&selTok?`<div class="hp-token-inspector"><div><div style="display:flex;align-items:baseline;gap:8px"><strong style="font:22px var(--hp-hanzi)" lang="zh-Hans">${esc(selTok.h)}</strong><span class="hp-small" style="color:var(--hp-navy);font-weight:600">${esc(selTok.p||'')}</span></div><p class="hp-small" style="margin-top:2px">${esc(selTok.m||'')}</p></div>${btn(tokSaved?'✓ Saved':'+ My Pocket','save-sentence-word','hp-secondary','style="width:auto;min-height:38px;padding:6px 12px" '+(tokSaved?'disabled':''))}</div>`:''}`;
+ }
+
+ // --- WORD SOUP (HSK 1–5 + Difficulty 1–3 + 3 Yellow / 2 Blue Stars + Offline Pool) ---
+ function soupSourcePool(){
+  if(state.soupSource.startsWith('group:')){
+   const gid=state.soupSource.slice(6);
+   const ids=state.saved.filter(id=>(state.memberships[id]??[]).includes(gid));
+   if(ids.length)return ids.map(id=>byId.get(id)).filter(Boolean);
+  }
+  if(state.soupSource==='pocket'&&state.saved.length){
+   return state.saved.map(id=>byId.get(id)).filter(Boolean);
+  }
+  return catalog.filter(w=>w.level<=state.soupHsk).map(w=>byId.get(w.id)).filter(Boolean);
+ }
+ function soupSourceLabel(){
+  if(state.soupSource.startsWith('group:')){
+   const g=state.groups.find(v=>v.id===state.soupSource.slice(6));
+   if(g)return g.name;
+  }
+  if(state.soupSource==='pocket'&&state.saved.length)return 'My Pocket';
+  return 'HSK 1–'+state.soupHsk;
+ }
+ function nextSoupRound(){
+  if(!soupMod)return;
+  soupRoundIdx++;
+  curSoup=soupMod.generateRound({pool:soupSourcePool(),hskLevel:state.soupHsk,difficulty:state.soupDiff,roundIndex:soupRoundIdx,memberships:state.memberships});
+  soupDraft='';soupPeeked=new Set();soupShowEx=false;soupResult=null;
+ }
+ function starsMarkup(stdCount,bonusCount){
+  let h='<span class="hp-stars-row" aria-label="'+stdCount+' standard stars and '+bonusCount+' bonus stars">';
+  for(let i=0;i<3;i++)h+=starSvg(i<stdCount?'var(--hp-star-std)':'var(--hp-star-off)');
+  h+='<span class="hp-stars-gap"></span>';
+  for(let i=0;i<2;i++)h+=starSvg(i<bonusCount?'var(--hp-star-bonus)':'var(--hp-star-off)');
+  return h+'</span>';
+ }
+ function soupPanel(){
+  if(!curSoup)nextSoupRound();
+  const r=curSoup;
+  const poolBanner=state.soupPool.length?`<div class="hp-pool-banner"><div><strong>${state.soupPool.length} sentence${state.soupPool.length>1?'s':''} in Offline Waiting Pool</strong><span class="hp-small">${isOnline()?'Back online — ready to check with Qwen':'Will check once you are back online'}</span></div><button type="button" data-action="soup-check-pool" ${!isOnline()||soupChecking?'disabled':''}>${soupChecking?'Checking…':'Check now'}</button></div>`:'';
+
+  if(!r)return `<div class="hp-empty"><span lang="zh-Hans">汤</span><h2>Add some words to start Word Soup.</h2><p>Save a few words into My Pocket or switch your Word Soup source to HSK.</p>${btn('Word Soup settings','open-soup-setup')}</div>`;
+
+  const rule=r.rule||{kind:'free'};
+  return `
+   <div class="hp-soup-top">
+    <button type="button" class="hp-soup-setup-btn" data-action="open-soup-setup">
+     <span>HSK ${state.soupHsk} · Diff ${state.soupDiff}/3 · ${esc(soupSourceLabel())}</span>
+     ${icon('chevron-down')}
+    </button>
+    <div class="hp-mini-switch" role="group" aria-label="Word Soup input mode">
+     ${btn('Type','soup-imode-type','',`aria-pressed="${state.soupInputMode==='type'}"`)}
+     ${btn('Speak','soup-imode-speak','',`aria-pressed="${state.soupInputMode==='speak'}"`)}
+    </div>
+   </div>
+   <div class="hp-row" style="margin-bottom:10px"><span class="hp-small">${esc(r.diffLabel||'')}</span>${btn('Next round'+icon('arrow-right'),'soup-next','hp-text','style="min-height:32px;padding:4px 0"')}</div>
+   ${poolBanner}
+   <section class="hp-card" aria-label="Word Soup challenge">
+    <div>
+     <div class="hp-soup-section-head"><span class="hp-eyebrow">Standard Words</span><span class="hp-star-tag is-std">★★★ 3 yellow</span></div>
+     <div class="hp-soup-chips">${r.standardWords.map((w,i)=>{const pk=soupPeeked.has('s'+i);return `<button type="button" class="hp-soup-chip" data-action="soup-peek-s${i}">${pk?`<span class="hp-peek-zh" lang="zh-Hans">${esc(w.hanzi)}</span><span class="hp-small">${esc(w.pinyin)}</span>`:esc(w.en)}</button>`;}).join('')}</div>
+    </div>
+    ${r.bonusWords.length?`<div style="margin-top:12px">
+     <div class="hp-soup-section-head"><span class="hp-eyebrow">Bonus Words (Optional)</span><span class="hp-star-tag is-bonus">+★★ 2 blue</span></div>
+     <div class="hp-soup-chips">${r.bonusWords.map((w,i)=>{const pk=soupPeeked.has('b'+i);return `<button type="button" class="hp-soup-chip is-bonus" data-action="soup-peek-b${i}">${pk?`<span class="hp-peek-zh" lang="zh-Hans">${esc(w.hanzi)}</span><span class="hp-small">${esc(w.pinyin)}</span>`:'+ '+esc(w.en)}</button>`;}).join('')}</div>
+    </div>`:''}
+    ${rule.kind!=='free'?`<div class="hp-soup-rule">
+     <div class="hp-row">
+      <div><span class="hp-eyebrow">HSK ${r.hskLevel} · ${rule.kind==='connector'?'Include Connector':'Use Structure'}</span><div class="hp-rule-head"><span class="hp-rule-zh" lang="zh-Hans">${esc(rule.title)}</span><span class="hp-rule-py">${esc(rule.pinyin)}</span></div></div>
+      ${btn(soupShowEx?'Hide':'Example','soup-toggle-ex','hp-text','style="min-height:34px;padding:4px 8px"')}
+     </div>
+     <p class="hp-small" style="margin-top:4px">${esc(rule.meaning)}</p>
+     ${soupShowEx?`<p class="hp-small" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--hp-line);color:var(--hp-ink)">${esc(rule.example)}</p>`:''}
+    </div>`:`<div class="hp-soup-rule is-free"><p class="hp-small"><strong>Open round:</strong> No grammar pattern required this round—just weave these words into any natural Chinese sentence.</p></div>`}
+   </section>
+   ${state.soupInputMode==='type'?`
+    <textarea class="hp-soup-textarea" data-soup-input rows="3" maxlength="240" placeholder="Type your Chinese sentence here… (tap any word above to peek)">${esc(soupDraft)}</textarea>
+    ${btn(soupChecking?'Checking with Qwen…':isOnline()&&activeAiUrl()?'Check Sentence with Qwen':'Save to Offline Waiting Pool','soup-submit','hp-primary',soupChecking?'disabled':'')}
+    ${!activeAiUrl()?'<p class="hp-note">Tip: Add your Cloudflare Worker URL in Settings to enable live Qwen checks. Offline attempts are saved in your Waiting Pool.</p>':''}
+   `:`
+    <div class="hp-card" style="margin-top:12px;text-align:center">
+     <h3>Speaking Mode (Optional)</h3>
+     <p class="hp-small" style="margin:6px 0 14px">Say your sentence out loud using the words${rule.kind!=='free'?' and '+esc(rule.title)+' ('+esc(rule.pinyin)+')':''}. Tap any word above to verify its Chinese &amp; pinyin.</p>
+     ${btn('Next Word Soup'+icon('arrow-right'),'soup-next','hp-primary')}
+    </div>
+   `}
+   ${soupResult?`<section class="hp-soup-result" role="status">
+    <div class="hp-row"><strong style="font-size:14px">${esc(soupResult.verdict)}</strong>${starsMarkup(soupResult.standardStars,soupResult.bonusStars)}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="hp-star-tag is-std">Standard: ${soupResult.standardStars}/3 ★</span><span class="hp-star-tag is-bonus">Bonus: +${soupResult.bonusStars}/2 ★</span></div>
+    <div style="padding:10px 12px;border-radius:12px;background:var(--hp-paper)"><div class="hp-eyebrow" style="margin-bottom:3px">Natural Chinese</div><div style="font:19px/1.4 var(--hp-hanzi)" lang="zh-Hans">${esc(soupResult.naturalChinese)}</div>${soupResult.naturalPinyin?`<div class="hp-small" style="margin-top:2px">${esc(soupResult.naturalPinyin)}</div>`:''}</div>
+    <p class="hp-small" style="color:var(--hp-ink)">${esc(soupResult.tip)}</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${btn('+ Sentence Pocket','soup-save-sentence','hp-secondary')}${btn('Next Soup'+icon('arrow-right'),'soup-next','hp-primary')}</div>
+   </section>`:''}`;
+ }
+
+ // --- CLOUDFLARE QWEN WORKER CLIENT ---
+ async function callWorker(path,payload){
+  const base=activeAiUrl();
+  if(!base)throw new Error('Set your Cloudflare Worker URL in Settings first.');
+  const headers={'Content-Type':'application/json'};
+  if(state.aiToken)headers['X-Pocket-Token']=state.aiToken;
+  const response=await fetch(base+path,{method:'POST',headers,body:JSON.stringify(payload)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||'AI service returned an error ('+response.status+').');
+  return data;
+ }
+
+ function review(){
+  const knownCount=Object.values(state.progress).filter(p=>p&&p.correct).length;
+  return `<span class="hp-eyebrow">Daily practice</span><h1 style="margin-top:8px">Your daily<br>Chinese ritual.</h1><p class="hp-lead">Your own words, with room to keep exploring.</p>
+   <div class="hp-stats-strip">
+    <div class="hp-stat-box"><strong>${state.saved.length}</strong><span>Saved words</span></div>
+    <div class="hp-stat-box"><strong>${knownCount}</strong><span>Mastered</span></div>
+    <div class="hp-stat-box"><strong>${state.sentences.length}</strong><span>Sentences</span></div>
+   </div>
+   ${modePicker()}
+   <div class="hp-feature"><span class="hp-eyebrow">My Pocket</span><h2>${state.saved.length} saved words</h2><p class="hp-small">Review your Pocket, then continue in your last HSK level.</p>${btn(icon('play')+'Start practice','review-pocket','hp-primary',state.saved.length?'':'disabled')}</div>
+   <div style="display:grid;gap:10px;margin-top:12px">
+    <button type="button" class="hp-card-btn" data-action="nav-sentences"><div><strong style="font-size:14px">Daily Sentences</strong><span class="hp-small" style="display:block;margin-top:2px">Practice your Sentence Pocket, HSK &amp; STEM</span></div>${icon('arrow-up-right')}</button>
+    <button type="button" class="hp-card-btn" data-action="nav-soup"><div><strong style="font-size:14px">Word Soup · HSK 1–5</strong><span class="hp-small" style="display:block;margin-top:2px">Build sentences from Pocket words · 3+2★</span></div>${icon('arrow-up-right')}</button>
+    <button type="button" class="hp-card-btn" data-action="quiz-open"><div><strong style="font-size:14px">Listening Quiz</strong><span class="hp-small" style="display:block;margin-top:2px">Hear changing sentences &amp; choose meaning</span></div>${icon('arrow-up-right')}</button>
+   </div>
+   <div class="hp-row hp-section-heading"><h2>Your collections</h2>${btn('See all','nav-groups','hp-text')}</div>${state.groups.slice(0,3).map(g=>btn(esc(g.name),'group-'+g.id,'hp-secondary','style="margin-bottom:8px"')).join('')||btn('Create your first collection','new-group','hp-secondary')}`;
+ }
+
+ function study(){
+  const d=deck(),q=ensureQueue(),w=byId.get(q[0]);if(!w){state.study=false;return pocket();}
+  const dict=state.mode==='dictation',s=stats(d),original=sourceWord(w),saved=state.saved.includes(original.id);
+  const totalInDeck=Math.max(1,practiceIds(d).length),pct=Math.min(100,Math.max(5,Math.round(s.seen/totalInDeck*100)));
+  const measures=state.revealed&&w.source!=='character'&&ling?ling.syncMeasureWords(w.h,w.m):[];
+  const displayMeaning=cleanM(w.m);
+  const face=state.revealed
+   ?`<span class="hp-swipe-stamp is-ok">✓ Correct</span><span class="hp-swipe-stamp is-no">↺ Revisit</span><span class="hp-hanzi" lang="zh-Hans">${esc(w.h)}</span><span class="hp-pinyin">${esc(w.p)}</span><span class="hp-meaning">${esc(displayMeaning)}</span>${w.source!=='character'?`<div data-measure-slot="${esc(w.h)}">${measurePillHtml(measures)}</div>`:''}<span class="hp-tap-label">Tap for full details</span>`
+   :dict?`<span class="hp-pinyin">${esc(w.p)}</span><span class="hp-hidden-answer" aria-hidden="true">···</span><span class="hp-tap-label">Tap anywhere to reveal</span>`
+   :`<span class="hp-hanzi" lang="zh-Hans">${esc(w.h)}</span><span class="hp-tap-label">Tap anywhere to reveal</span>`;
+  if(state.revealed&&w.source!=='character')hydrateMeasureWords(w.h,w.m);
+  return `<section class="hp-study" aria-label="${modeName()} practice"><header class="hp-study-header">${btn(icon('arrow-left'),'leave','hp-icon','aria-label="Leave practice"')}<div class="hp-study-title">${esc(d.name)}<small>${modeName()} · ${s.fresh} new · ${s.missed} to revisit</small></div>${btn(icon(saved?'bookmark-check':'bookmark')+(saved?'Saved':state.mode==='characters'?'Save word':'Save'),'save-current','hp-save',saved?'disabled':'')}</header><div class="hp-study-progress"><div class="hp-meter"><span style="width:${pct}%"></span></div></div><div class="hp-study-body"><span class="hp-prompt-type">${state.revealed?'The answer':dict?'Listen & recall the characters':state.mode==='characters'?'Recognise this character':'Recognise the characters'}</span><button class="hp-reveal ${state.revealed?'hp-answer':''}" data-action="reveal" aria-label="${state.revealed?esc(w.h+', '+w.p+', '+displayMeaning):dict?esc(w.p+'. Reveal the characters'):'Reveal pinyin and meaning'}">${face}</button>${dict||state.revealed?`<div class="hp-audio">${btn(icon('volume-2')+'Listen','listen','hp-text')}${btn('Slow','slow','hp-text')}${dict&&!state.revealed?btn(state.hint?'Hide hint':'Meaning hint','hint','hp-text'):''}</div>`:''}${state.hint&&!state.revealed?`<p class="hp-small">${esc(displayMeaning)}</p>`:''}${audioStatus?`<p class="hp-audio-status" role="status">${esc(audioStatus)}</p>`:''}${state.revealed&&w.zh?`<div class="hp-example"><span lang="zh-Hans">${esc(w.zh)}</span><p>${esc(w.en)}</p></div>`:''}${state.revealed?'<div class="hp-study-tools">'+btn(icon('pen-line')+'Strokes','strokes-current','hp-text')+btn(state.mode==='characters'?'Add source word to a collection':'Add to a collection','organize-current','hp-text')+'</div>':''}</div><footer class="hp-study-footer"><p class="hp-study-hint">${state.revealed?'Swipe left if correct · right to revisit':'Recall first. Reveal when you’re ready.'}</p><div class="hp-answer-actions">${btn(icon('arrow-left')+'Correct','correct','hp-correct',state.revealed?'':'disabled')}${btn(icon('undo-2')+'Undo','undo','hp-undo',state.history.length?'':'disabled')}${btn('Incorrect'+icon('arrow-right'),'incorrect','hp-incorrect',state.revealed?'':'disabled')}</div></footer></section>`;
+ }
+
+ function wordSource(w){if(w.officialRefs){const refs=w.officialRefs.map(r=>`${stages.find(v=>v[0]===r.stage)[1]} #${r.printedRow}`).join(' · '),url=csca.sources.find(s=>s.key===w.track).url,fields=w.subjects?.map(id=>csca.subjects.find(s=>s.id===id).name).join(' · ');return `<p class="hp-small">Official CSCA ${w.track==='stem'?'STEM':'foundation'} list · ${esc(refs)}${fields?'<br>Study fields: '+esc(fields):''}<br>English: ${esc(w.meaningSource)} · <a href="${esc(url)}" target="_blank" rel="noreferrer">Source PDF</a></p>`;}return w.legacy?'<p class="hp-small">Kept from your earlier saves. Outside the official CSCA vocabulary decks.</p>':'';}
  function checkboxes(ids=[]){return state.groups.length?state.groups.map(g=>`<label class="hp-check"><input type="checkbox" name="groups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">Create a collection to organise your words.</p>';}
+ function sgroupCheckboxes(ids=[]){return state.sentenceGroups.length?state.sentenceGroups.map(g=>`<label class="hp-check"><input type="checkbox" name="sgroups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">No sentence collections yet.</p>';}
+
  function dialog(){
   if(!modal)return '';let title='',content='';
-  if(modal==='settings'){title='Settings';content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.1')} · Editorial Focus</p><h3 style="margin:20px 0 8px">Offline &amp; updates</h3><p class="hp-small" role="status">${config.offlineReady?'Ready for offline use':esc(config.offlineError||'Preparing this update for offline use… Keep the app open while connected.')}</p>${config.needsUpdate?btn('Install available update','install-update','hp-primary','style="margin-top:12px"'):''}<h3 style="margin:22px 0 8px">Your backups</h3><p class="hp-small">Words and progress stay on this device. Download a backup to keep a copy.</p>${btn('Download full backup','backup','hp-primary','style="margin:12px 0"')}${btn('Export words as CSV','export-csv','hp-secondary')}<label class="hp-field" style="margin-top:18px">Restore a JSON backup<input type="file" accept="application/json,.json" data-restore-backup></label><label class="hp-field">Add words from CSV<input type="file" accept="text/csv,.csv" data-import-csv></label><p class="hp-small">JSON restores a complete Pocket; CSV adds words to your current Pocket. Previous records are kept as a recovery copy.</p><p class="hp-note">Pronunciation uses a Mandarin voice on your device. Stroke data covers all HSK 1–5 characters.</p>`;}else if(modal==='detail'){
-   const w=byId.get(detailId);if(!w)return '';const original=sourceWord(w),id=original.id,isCharacter=w.source==='character';title=isCharacter?'Character':sourceName(w)+' word';content=`<div class="hp-word-detail"><span class="hp-detail-hanzi" lang="zh-Hans">${esc(w.h)}</span><p class="hp-pinyin">${esc(w.p)}</p><p>${esc(w.m)}</p>${isCharacter?`<p class="hp-small">Source word from this category<br><span lang="zh-Hans">${esc(original.h)}</span> · ${esc(original.p)}<br>${esc(original.m)}</p>`:''}${wordSource(original)}${state.saved.includes(id)?btn('Edit this word','edit-word-'+id,'hp-text')+btn('Remove from My Pocket','unsave-'+id,'hp-text hp-danger'):''}${btn(icon('pen-line')+'Strokes','strokes-'+w.id,'hp-secondary')}${btn(icon(state.saved.includes(id)?'bookmark-check':'bookmark')+(state.saved.includes(id)?'Saved in My Pocket':isCharacter?'Save source word to My Pocket':'Save to My Pocket'),'save-'+id,'hp-primary',state.saved.includes(id)?'disabled':'')}</div><form data-form="assign"><fieldset><legend>${isCharacter?'Source word collections':'Your collections'}</legend>${checkboxes(state.memberships[id]??[])}</fieldset>${btn(icon('plus')+'New collection','new-group','hp-text')}<p data-form-error role="alert"></p><button type="submit" class="hp-secondary">Save word and collections</button></form>`;
+  if(modal==='settings'){
+   title='Settings';
+   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.3.0')} · Refined Editorial</p>
+    <h3 style="margin:18px 0 8px">Appearance</h3>
+    <div class="hp-switch" style="margin:6px 0 14px">${[['light','Light'],['dark','Dark'],['system','System']].map(([t,lbl])=>btn(lbl,'set-theme-'+t,'',`aria-pressed="${state.theme===t}"`)).join('')}</div>
+    <h3 style="margin:18px 0 8px">AI Sentence Service (Cloudflare Qwen)</h3>
+    <p class="hp-small" style="margin-bottom:10px">Powers online translation in Daily Sentences and 3+2★ checking in Word Soup.</p>
+    <form data-form="ai-config">
+     <label class="hp-field">Cloudflare Worker URL<input name="aiUrl" type="url" value="${esc(state.aiUrl||config.aiWorkerUrl||'')}" placeholder="https://hanzi-pocket-ai.yourname.workers.dev"></label>
+     <label class="hp-field">Optional App Token (only if set on Worker)<input name="aiToken" type="password" value="${esc(state.aiToken||'')}" placeholder="Leave blank if not using APP_TOKEN"></label>
+     <p data-form-error role="alert"></p>
+     <button type="submit" class="hp-secondary">Save AI service settings</button>
+    </form>
+    <h3 style="margin:20px 0 8px">Offline &amp; updates</h3>
+    <p class="hp-small" role="status">${config.offlineReady?'Ready for offline use':esc(config.offlineError||'Preparing this update for offline use… Keep the app open while connected.')}</p>
+    ${config.needsUpdate?btn('Install available update','install-update','hp-primary','style="margin-top:12px"'):''}
+    <h3 style="margin:22px 0 8px">Your backups</h3>
+    <p class="hp-small">Words, sentences and progress stay on this device. Download a backup to keep a copy.</p>
+    ${btn('Download full backup','backup','hp-primary','style="margin:12px 0"')}${btn('Export words as CSV','export-csv','hp-secondary')}
+    <label class="hp-field" style="margin-top:16px">Restore a JSON backup<input type="file" accept="application/json,.json" data-restore-backup></label>
+    <label class="hp-field">Add words from CSV<input type="file" accept="text/csv,.csv" data-import-csv></label>
+    <p class="hp-small">JSON restores a complete Pocket; CSV adds words to your current Pocket. Previous records are kept as a recovery copy.</p>`;
+  }else if(modal==='detail'){
+   const w=byId.get(detailId);if(!w)return '';const original=sourceWord(w),id=original.id,isCharacter=w.source==='character';
+   const measures=!isCharacter&&ling?ling.syncMeasureWords(w.h,w.m):[];
+   if(!isCharacter)hydrateMeasureWords(w.h,w.m);
+   title=isCharacter?'Character':sourceName(w)+' word';
+   content=`<div class="hp-word-detail"><span class="hp-detail-hanzi" lang="zh-Hans">${esc(w.h)}</span><p class="hp-pinyin">${esc(w.p)}</p><p>${esc(cleanM(w.m))}</p>${!isCharacter?`<div data-measure-slot="${esc(w.h)}">${measurePillHtml(measures)}</div>`:''}${isCharacter?`<p class="hp-small">Source word from this category<br><span lang="zh-Hans">${esc(original.h)}</span> · ${esc(original.p)}<br>${esc(cleanM(original.m))}</p>`:''}${wordSource(original)}${state.saved.includes(id)?btn('Edit this word','edit-word-'+id,'hp-text')+btn('Remove from My Pocket','unsave-'+id,'hp-text hp-danger'):''}${btn(icon('pen-line')+'Strokes','strokes-'+w.id,'hp-secondary')}${btn(icon(state.saved.includes(id)?'bookmark-check':'bookmark')+(state.saved.includes(id)?'Saved in My Pocket':isCharacter?'Save source word to My Pocket':'Save to My Pocket'),'save-'+id,'hp-primary',state.saved.includes(id)?'disabled':'')}</div><form data-form="assign"><fieldset><legend>${isCharacter?'Source word collections':'Your collections'}</legend>${checkboxes(state.memberships[id]??[])}</fieldset>${btn(icon('plus')+'New collection','new-group','hp-text')}<p data-form-error role="alert"></p><button type="submit" class="hp-secondary">Save word and collections</button></form>`;
   }else if(modal==='organize'){
    title='Organize '+pendingIds.length+' words';content=`<form data-form="assign"><fieldset><legend>Add to collections</legend>${checkboxes(state.activeGroup?[state.activeGroup]:[])}</fieldset>${btn(icon('plus')+'New collection','new-group','hp-text')}<p data-form-error role="alert"></p><button type="submit" class="hp-primary" ${state.groups.length?'':'disabled'}>Save to selected collections</button></form>`;
   }else if(modal==='new-group'||modal==='edit-group'){
    const g=state.groups.find(g=>g.id===editingGroup);title=g?'Edit collection':'Create collection';content=`<form data-form="group"><label class="hp-field">Collection name<input name="name" required maxlength="80" value="${esc(g?.name??'')}" placeholder="e.g. Physics class"></label><p data-form-error role="alert"></p><button type="submit" class="hp-primary">${g?'Save name':'Create collection'}</button>${g?btn('Delete collection','delete-group','hp-text hp-danger'):''}</form>`;
   }else if(modal==='new-word'){
    const edit=byId.get(editingWord);title=edit?'Edit word':'Add your own word';content=`<form data-form="word"><label class="hp-field">Chinese characters<input name="hanzi" lang="zh-Hans" required maxlength="100" value="${esc(edit?.h??'')}">${config.lookup?btn('Find in offline dictionary','dictionary-lookup','hp-text')+'<div data-dictionary-results></div>':''}</label><label class="hp-field">Pinyin<input name="pinyin" required maxlength="300" value="${esc(edit?.p??'')}"></label><label class="hp-field">Meaning<textarea name="meaning" required maxlength="2000" rows="3">${esc(edit?.m??'')}</textarea></label><fieldset><legend>Collections</legend>${checkboxes(edit?(state.memberships[edit.id]??[]):state.activeGroup?[state.activeGroup]:[])}</fieldset><p data-form-error role="alert"></p><button type="submit" class="hp-primary">Save word</button></form>`;
+  }else if(modal==='sentence-decks'){
+   title='Choose Sentence Deck';
+   content=`<div class="hp-row" style="margin-bottom:8px"><span class="hp-eyebrow">Your Sentence Pocket</span>${btn(icon('plus')+'New collection','new-sgroup','hp-text','style="min-height:32px"')}</div>
+    <button type="button" class="hp-sheet-option" data-action="pick-sdeck-my-all" aria-pressed="${state.sentenceDeck==='my-all'}"><span><strong>All My Sentences</strong><small>Every sentence you saved</small></span><span>${state.sentences.length}</span></button>
+    ${state.sentenceGroups.map(g=>{const cnt=state.sentences.filter(s=>(s.groupIds||[]).includes(g.id)).length;return `<button type="button" class="hp-sheet-option" data-action="pick-sdeck-sgroup:${esc(g.id)}" aria-pressed="${state.sentenceDeck==='sgroup:'+g.id}"><span><strong>${esc(g.name)}</strong><small>Sentence collection</small></span><span>${cnt}</span></button>`;}).join('')}
+    <div style="margin:14px 0 8px"><span class="hp-eyebrow">Auto-Generated Practice</span></div>
+    <button type="button" class="hp-sheet-option" data-action="pick-sdeck-auto-hsk" aria-pressed="${state.sentenceDeck==='auto-hsk'}"><span><strong>HSK Everyday</strong><small>Unlimited everyday Chinese sentences</small></span><span>∞</span></button>
+    <button type="button" class="hp-sheet-option" data-action="pick-sdeck-auto-stem" aria-pressed="${state.sentenceDeck==='auto-stem'}"><span><strong>STEM &amp; CSCA</strong><small>Unlimited science &amp; math sentences</small></span><span>∞</span></button>
+    <button type="button" class="hp-sheet-option" data-action="pick-sdeck-auto-mix" aria-pressed="${state.sentenceDeck==='auto-mix'}"><span><strong>Mix Everything</strong><small>My Sentences + HSK + STEM</small></span><span>∞</span></button>`;
+  }else if(modal==='new-sgroup'){
+   title='New Sentence Collection';
+   content=`<form data-form="sgroup"><label class="hp-field">Collection name<input name="name" required maxlength="80" placeholder="e.g. Everyday conversation, Lab notes"></label><p data-form-error role="alert"></p><button type="submit" class="hp-primary">Create sentence collection</button></form>`;
+  }else if(modal==='add-sentence'){
+   const edit=state.sentences.find(s=>s.id===editingSentence);
+   title=edit?'Edit sentence':'Add to Sentence Pocket';
+   content=`<form data-form="sentence">
+    <label class="hp-field">English<textarea name="en" rows="2" maxlength="240" placeholder="Type English (or leave blank to translate from Chinese)">${esc(edit?.en??'')}</textarea></label>
+    <div style="display:flex;gap:8px;margin-bottom:14px">
+     ${btn(translating?'Translating…':isOnline()&&activeAiUrl()?'Translate online (Qwen)':'Offline · manual entry','sentence-translate','hp-secondary',translating||!isOnline()||!activeAiUrl()?'disabled':'')}
+    </div>
+    <label class="hp-field">Chinese (always editable before saving)<textarea name="zh" lang="zh-Hans" rows="2" maxlength="240" placeholder="Type or translate Simplified Chinese">${esc(edit?.zh??'')}</textarea></label>
+    <label class="hp-field">Pinyin (auto-filled offline if left blank)<input name="pinyin" maxlength="400" value="${esc(edit?.pinyin??'')}" placeholder="Auto-generated from Chinese characters"></label>
+    ${state.sentenceGroups.length?`<fieldset><legend>Sentence Collections</legend>${sgroupCheckboxes(edit?.groupIds??(state.sentenceDeck.startsWith('sgroup:')?[state.sentenceDeck.slice(7)]:[]))}</fieldset>`:''}
+    <p data-form-error role="alert"></p>
+    <button type="submit" class="hp-primary">${edit?'Save changes':'Save to Sentence Pocket'}</button>
+   </form>`;
+  }else if(modal==='soup-setup'){
+   title='Word Soup Settings';
+   content=`<span class="hp-eyebrow">Grammar Level (HSK 1–5)</span>
+    <p class="hp-small" style="margin:4px 0 8px">Controls which connectors &amp; structures the app can mix in automatically.</p>
+    <div class="hp-hsk-row">${[1,2,3,4,5].map(lv=>`<button type="button" data-action="soup-hsk-${lv}" aria-pressed="${state.soupHsk===lv}">HSK ${lv}</button>`).join('')}</div>
+    <span class="hp-eyebrow">Difficulty (1 to 3)</span>
+    <div style="margin:8px 0 14px">
+     ${[[1,'Level 1 · Related','2 standard + 1 bonus word from similar topics'],[2,'Level 2 · Mixed','3 standard + 2 bonus words lightly mixed'],[3,'Level 3 · Wild Soup','4 standard + 2 bonus unrelated words']].map(([d,t,sub])=>`<button type="button" class="hp-sheet-option" data-action="soup-diff-${d}" aria-pressed="${state.soupDiff===d}"><span><strong>${t}</strong><small>${sub}</small></span><span>${d}/3</span></button>`).join('')}
+    </div>
+    <span class="hp-eyebrow">Pull Words From</span>
+    <div class="hp-group-chips" style="margin-top:8px">
+     ${btn('My Pocket ('+state.saved.length+')','soup-src-pocket','hp-chip',state.soupSource==='pocket'?'aria-pressed="true"':'')}
+     ${state.groups.map(g=>btn(esc(g.name),'soup-src-group:'+g.id,'hp-chip',state.soupSource==='group:'+g.id?'aria-pressed="true"':'')).join('')}
+     ${btn('HSK 1–'+state.soupHsk,'soup-src-hsk','hp-chip',state.soupSource==='hsk'?'aria-pressed="true"':'')}
+    </div>`;
   }
-  return `<dialog class="hp-modal" aria-label="${esc(title)}"><div class="hp-row hp-modal-heading"><h2>${esc(title)}</h2>${btn(icon('x'),'close-modal','hp-icon','aria-label="Close dialog"')}</div>${content}</dialog>`;
+  return `<dialog class="hp-modal" aria-label="${esc(title)}"><div class="hp-sheet-grabber" aria-hidden="true"></div><div class="hp-row hp-modal-heading"><h2>${esc(title)}</h2>${btn(icon('x'),'close-modal','hp-icon','aria-label="Close dialog"')}</div>${content}</dialog>`;
  }
+
+ function masthead(){
+  const online=isOnline(),waiting=state.soupPool.length;
+  return `<header class="hp-masthead">
+   <button type="button" class="hp-menu-trigger" data-action="menu-open" aria-label="Open practice modes menu">${icon('menu')}<span>${esc(activeModeLabel())}</span></button>
+   <div class="hp-masthead-right">
+    ${!online?'<span class="hp-status-pill is-offline">Offline</span>':''}
+    ${waiting?`<button type="button" class="hp-status-pill is-waiting" data-action="nav-soup">${waiting} waiting</button>`:''}
+    ${online&&!waiting?'<span class="hp-brand">HANZI POCKET</span>':''}
+    ${btn(icon('settings-2'),'settings','hp-icon','aria-label="Settings"')}
+   </div>
+  </header>`;
+ }
+
  function render(){
   if(saving)return;
+  applyTheme();
   cancelDrag();
-  if(state.study)app.innerHTML=study();else app.innerHTML=`<header class="hp-masthead"><span class="hp-brand">HANZI POCKET</span>${btn(icon('settings-2'),'settings','hp-icon','aria-label="Settings"')}</header><main class="hp-main">${state.deck&&['hsk','stem'].includes(state.panel)?selectedDeck():state.panel==='stem'?stemHome():state.panel==='hsk'?hskHome():state.panel==='pocket'?pocket():state.panel==='groups'?groups():state.panel==='quiz'?listeningQuiz():review()}</main>${nav()}<footer class="hp-credits">HSK 1–5 · STEM &amp; CSCA<br><a href="./DATA-ATTRIBUTION.txt">Data credits</a> · <a href="./HSK-LICENSE.txt">HSK license</a> · <a href="./CSCA-SOURCES.txt">CSCA sources</a></footer>`;
+  if(state.study){
+   app.innerHTML=study();
+  }else{
+   const body=state.deck&&['hsk','stem'].includes(state.panel)?selectedDeck()
+    :state.panel==='stem'?stemHome()
+    :state.panel==='hsk'?hskHome()
+    :state.panel==='pocket'?pocket()
+    :state.panel==='groups'?groups()
+    :state.panel==='quiz'?listeningQuiz()
+    :state.panel==='sentences'?sentencesPanel()
+    :state.panel==='soup'?soupPanel()
+    :review();
+   app.innerHTML=`${masthead()}<main class="hp-main">${body}</main>${nav()}<footer class="hp-credits">HSK 1–5 · STEM &amp; CSCA<br><a href="./DATA-ATTRIBUTION.txt">Data credits</a> · <a href="./HSK-LICENSE.txt">HSK license</a> · <a href="./CSCA-SOURCES.txt">CSCA sources</a></footer>${sideDrawer()}`;
+  }
   document.documentElement.classList.toggle('hp-study-active',state.study);
-  if(message)app.insertAdjacentHTML('beforeend',`<div class="hp-toaster" role="status">${esc(message)}</div>`);if(modal)app.insertAdjacentHTML('beforeend',dialog());
-  app.querySelector('dialog')?.showModal();syncUpdateNotice();window.lucide?.createIcons({attrs:{width:18,height:18}});
+  if(message)app.insertAdjacentHTML('beforeend',`<div class="hp-toaster" role="status">${esc(message)}</div>`);
+  if(modal)app.insertAdjacentHTML('beforeend',dialog());
+  app.querySelector('dialog')?.showModal();
+  syncUpdateNotice();
+  window.lucide?.createIcons({attrs:{width:18,height:18}});
  }
+
  function finish(){void persist().catch(error=>{message=error.message+' Export a backup before closing.';render();});render();}
  function stopAudio(){voiceRequest++;try{speechSynthesis.cancel();}catch{}}
  function speak(slow=false){const w=byId.get(ensureQueue()[0]);if(w)return speakText(w.h,()=>state.study&&ensureQueue()[0]===w.id,slow);}
@@ -160,15 +636,139 @@
  }
  function resetView(){query='';limit=60;selecting=false;selected.clear();}
  function openGroup(id){state.activeGroup=id==='all'?null:id;state.panel='pocket';state.pocketFilter='all';state.deck=null;state.study=false;resetView();}
- app.addEventListener('input',e=>{if(e.target.matches('.hp-search input')){query=e.target.value;limit=60;app.querySelector('[data-gallery]').innerHTML=galleryContent();window.lucide?.createIcons({attrs:{width:18,height:18}});}});
+
+ app.addEventListener('input',e=>{
+  if(e.target.matches('.hp-search input')){query=e.target.value;limit=60;app.querySelector('[data-gallery]').innerHTML=galleryContent();window.lucide?.createIcons({attrs:{width:18,height:18}});}
+  else if(e.target.matches('[data-soup-input]')){soupDraft=e.target.value;}
+ });
  app.addEventListener('change',event=>{if(!event.target.matches('[data-stem-level]'))return;const level=event.target.value;if(!['all',...stages.map(s=>s[0])].includes(level))return;practiceRequest++;preparing=false;state.stemLevel=level;state.history=[];resetView();finish();});
  app.addEventListener('cancel',e=>{e.preventDefault();if(saving||updating)return;modal=null;render();},true);
+
  app.addEventListener('click',async event=>{
   if(saving||updating)return;
-  const button=event.target.closest('button[data-action]'),a=button?.dataset.action;
+  const button=event.target.closest('[data-action]'),a=button?.dataset.action;
   if(!a){if(state.study&&!modal&&!event.target.closest('button,input,textarea,select,a,dialog')&&Date.now()>=blockedUntil){state.revealed=true;finish();}return;}
-  if(button.disabled)return;if(a==='reveal'){if(Date.now()<blockedUntil)return;if(state.revealed){detailId=ensureQueue()[0];pendingIds=[detailId];modal='detail';render();}else{state.revealed=true;finish();}return;}message='';practiceRequest++;preparing=false;
-  if(a==='settings'){modal='settings';render();return;}
+  if(button.disabled)return;
+  if(a==='reveal'){if(Date.now()<blockedUntil)return;if(state.revealed){detailId=ensureQueue()[0];pendingIds=[detailId];modal='detail';render();}else{state.revealed=true;finish();}return;}
+  message='';practiceRequest++;preparing=false;
+
+  // Side Menu & Theme
+  if(a==='menu-open'){drawerOpen=true;render();return;}
+  if(a==='menu-close'){drawerOpen=false;render();return;}
+  if(a==='drawer-flashcards'){drawerOpen=false;state.mode=state.flashcardMode;if(['quiz','sentences','soup'].includes(state.panel))state.panel='review';state.history=[];finish();return;}
+  if(a==='drawer-dictation'){drawerOpen=false;state.mode='dictation';if(['quiz','sentences','soup'].includes(state.panel))state.panel='review';state.history=[];finish();return;}
+  if(a==='cycle-theme'){state.theme=state.theme==='light'?'dark':state.theme==='dark'?'system':'light';finish();return;}
+  if(a.startsWith('set-theme-')){state.theme=a.slice(10);finish();return;}
+  if(a==='toggle-pocket-view'){state.pocketView=state.pocketView==='list'?'grid':'list';finish();return;}
+
+  // Daily Sentences Actions
+  if(a==='open-sentence-decks'){modal='sentence-decks';render();return;}
+  if(a==='new-sgroup'){modal='new-sgroup';render();return;}
+  if(a.startsWith('pick-sdeck-')){state.sentenceDeck=a.slice(11);modal=null;sentenceView='practice';sentenceIndex=0;loadNextSentence();finish();return;}
+  if(a==='sentence-view-practice'){sentenceView='practice';render();return;}
+  if(a==='sentence-view-manage'){sentenceView='manage';render();return;}
+  if(a==='open-add-sentence'){editingSentence=null;modal='add-sentence';render();return;}
+  if(a.startsWith('edit-sentence-')){editingSentence=a.slice(14);modal='add-sentence';render();return;}
+  if(a.startsWith('delete-sentence-')){
+   const id=a.slice(16);if(!confirm('Delete this sentence from your Sentence Pocket?'))return;
+   const next=structuredClone(state);next.sentences=next.sentences.filter(s=>s.id!==id);
+   await commit(next,()=>{if(curSentence?.id===id)curSentence=null;message='Sentence deleted.';});return;
+  }
+  if(a==='sentence-reveal'){await revealSentence();return;}
+  if(a==='sentence-next'){loadNextSentence();finish();return;}
+  if(a==='sentence-listen'||a==='sentence-slow'){if(curSentence)void speakText(curSentence.zh,()=>state.panel==='sentences',a==='sentence-slow');return;}
+  if(a.startsWith('sentence-token-')){selectedTokenIdx=Number(a.slice(15));render();return;}
+  if(a==='save-sentence-word'){
+   const tok=selectedTokenIdx!==null?sentenceTokens[selectedTokenIdx]:null;if(!tok||tok.plain)return;
+   const existing=byHanzi.get(tok.h)||(tok.wordId?byId.get(tok.wordId):null);
+   const next=structuredClone(state);
+   let target=existing;
+   if(!target){
+    target={id:'personal-'+crypto.randomUUID(),h:tok.h,p:tok.p||tok.h,m:tok.m||'Saved from Daily Sentence',zh:curSentence?.zh||'',en:curSentence?.en||'',source:'personal'};
+    next.customWords.push(target);
+   }
+   if(!next.saved.includes(target.id))next.saved.push(target.id);
+   await commit(next,()=>{if(!byId.has(target.id)){words.push(target);byId.set(target.id,target);byHanzi.set(target.h,target);}message='Saved “'+target.h+'” to My Pocket.';});return;
+  }
+  if(a==='sentence-translate'){
+   const form=button.closest('form');if(!form)return;
+   const enVal=form.elements.en.value.trim(),zhVal=form.elements.zh.value.trim();
+   const inputText=enVal||zhVal;
+   const errBox=form.querySelector('[data-form-error]');
+   if(!inputText){if(errBox)errBox.textContent='Type an English or Chinese sentence first.';return;}
+   translating=true;if(errBox)errBox.textContent='Translating with Qwen…';render();
+   try{
+    const res=await callWorker('/translate',{text:inputText,direction:enVal?'en-to-zh':'zh-to-en'});
+    translating=false;
+    const liveForm=app.querySelector('form[data-form="sentence"]');
+    if(liveForm){
+     if(res.english)liveForm.elements.en.value=res.english;
+     if(res.chinese)liveForm.elements.zh.value=res.chinese;
+     if(res.pinyin)liveForm.elements.pinyin.value=res.pinyin;
+     const box=liveForm.querySelector('[data-form-error]');if(box)box.textContent='';
+    }
+    message='Translated — edit freely before saving.';
+   }catch(error){
+    translating=false;
+    const box=app.querySelector('[data-form-error]');if(box)box.textContent=error.message;
+   }
+   return;
+  }
+
+  // Word Soup Actions
+  if(a==='open-soup-setup'){modal='soup-setup';render();return;}
+  if(a.startsWith('soup-hsk-')){state.soupHsk=Number(a.slice(9));curSoup=null;finish();return;}
+  if(a.startsWith('soup-diff-')){state.soupDiff=Number(a.slice(10));curSoup=null;finish();return;}
+  if(a.startsWith('soup-src-')){state.soupSource=a.slice(9);curSoup=null;finish();return;}
+  if(a==='soup-imode-type'||a==='soup-imode-speak'){state.soupInputMode=a.slice(11);finish();return;}
+  if(a==='soup-next'){nextSoupRound();render();return;}
+  if(a==='soup-toggle-ex'){soupShowEx=!soupShowEx;render();return;}
+  if(a.startsWith('soup-peek-')){const k=a.slice(10);soupPeeked.has(k)?soupPeeked.delete(k):soupPeeked.add(k);render();return;}
+  if(a==='soup-submit'){
+   const text=soupDraft.trim();if(!text){message='Type your Chinese sentence first.';render();return;}
+   if(!isOnline()||!activeAiUrl()){
+    const next=structuredClone(state);
+    next.soupPool.push({id:'pool-'+crypto.randomUUID(),sentence:text,round:structuredClone(curSoup),createdAt:Date.now()});
+    await commit(next,()=>{soupDraft='';soupResult=null;nextSoupRound();message=isOnline()?'Saved in Waiting Pool (set Worker URL in Settings to check).':'Offline — saved in Waiting Pool to check when back online.';});
+    return;
+   }
+   soupChecking=true;render();
+   try{
+    const res=await callWorker('/check-sentence',{sentence:text,standardWords:curSoup.standardWords,bonusWords:curSoup.bonusWords,rule:curSoup.rule,hskLevel:curSoup.hskLevel,difficulty:curSoup.difficulty});
+    soupChecking=false;soupResult=res;
+    const next=structuredClone(state);
+    next.soupStars={std:next.soupStars.std+res.standardStars,bonus:next.soupStars.bonus+res.bonusStars,rounds:next.soupStars.rounds+1};
+    await commit(next,()=>{});
+   }catch(error){
+    soupChecking=false;
+    const next=structuredClone(state);
+    next.soupPool.push({id:'pool-'+crypto.randomUUID(),sentence:text,round:structuredClone(curSoup),createdAt:Date.now()});
+    await commit(next,()=>{message='Could not reach AI ('+error.message+'). Saved to Waiting Pool.';});
+   }
+   return;
+  }
+  if(a==='soup-check-pool'){
+   if(!isOnline()||!state.soupPool.length||soupChecking)return;
+   const item=state.soupPool[0];soupChecking=true;render();
+   try{
+    const res=await callWorker('/check-sentence',{sentence:item.sentence,standardWords:item.round.standardWords,bonusWords:item.round.bonusWords,rule:item.round.rule,hskLevel:item.round.hskLevel,difficulty:item.round.difficulty});
+    soupChecking=false;curSoup=item.round;soupDraft=item.sentence;soupResult=res;
+    const next=structuredClone(state);
+    next.soupPool=next.soupPool.slice(1);
+    next.soupStars={std:next.soupStars.std+res.standardStars,bonus:next.soupStars.bonus+res.bonusStars,rounds:next.soupStars.rounds+1};
+    await commit(next,()=>{message='Checked waiting sentence! '+(next.soupPool.length?next.soupPool.length+' still waiting.':'Waiting Pool clear.');});
+   }catch(error){soupChecking=false;message=error.message;render();}
+   return;
+  }
+  if(a==='soup-save-sentence'){
+   if(!soupResult)return;
+   const next=structuredClone(state);
+   next.sentences.unshift({id:'sent-'+crypto.randomUUID(),en:soupResult.englishMeaning||'From Word Soup (HSK '+state.soupHsk+')',zh:soupResult.naturalChinese,pinyin:soupResult.naturalPinyin||'',groupIds:[],createdAt:Date.now()});
+   await commit(next,()=>{message='Saved to your Sentence Pocket!';});return;
+  }
+
+  // Existing Core App Actions
+  if(a==='settings'){drawerOpen=false;modal='settings';render();return;}
   if(a==='install-update'){if(!config.update)return;updating=true;render();try{await config.update();}catch(error){updating=false;message=error.message;render();}return;}
   if(a==='update-later'){updateDismissed=true;render();return;}
   if(a==='export-csv'){void config.csv?.(state);return;}
@@ -182,7 +782,7 @@
   if(a==='quiz-start'||a==='quiz-next'){if(a==='quiz-next'&&state.quiz.picked===null)return;nextQuiz();return;}
   if(a==='quiz-play'||a==='quiz-slow'){void speakQuiz(a==='quiz-slow');return;}
   if(a.startsWith('quiz-choice-')){const q=state.quiz,i=Number(a.slice(12));if(q.question&&q.picked===null&&Number.isInteger(i)&&i>=0&&i<4){q.picked=i;const s=q.totals[q.topic];s.total++;if(q.question.choices[i]===q.question.answer)s.correct++;stopAudio();finish();app.querySelector('.hp-quiz-feedback')?.scrollIntoView?.({block:'center',behavior:'instant'});}return;}
-  if(a.startsWith('nav-')){stopAudio();state.panel=a.slice(4);state.deck=null;state.study=false;state.activeGroup=null;state.history=[];modal=null;resetView();}
+  if(a.startsWith('nav-')){stopAudio();drawerOpen=false;state.panel=a.slice(4);state.deck=null;state.study=false;state.activeGroup=null;state.history=[];modal=null;resetView();}
   else if(a.startsWith('tab-')){state.stemTab=a.slice(4);state.deck=null;resetView();}
   else if(a.startsWith('deck-')){state.deck=a.slice(5);if(subjectDecks.some(d=>d.id===state.deck))state.stemLevel='all';state.study=false;resetView();}
   else if(a.startsWith('mode-')){state.mode=a==='mode-dictation'?'dictation':state.flashcardMode;state.history=[];}
@@ -215,15 +815,39 @@
   }else if(a==='delete-group'){
    if(!confirm('Delete this collection? Your words and learning progress will be kept.'))return;state.groups=state.groups.filter(g=>g.id!==editingGroup);for(const id of Object.keys(state.memberships))state.memberships[id]=state.memberships[id].filter(g=>g!==editingGroup);if(state.activeGroup===editingGroup)state.activeGroup=null;modal=null;message='Collection deleted. Words and progress kept.';
   }else if(a==='backup'){
-   if(config.backup){void config.backup(structuredClone({...state,history:[]})).catch(error=>{message=error.message;render();});return;}
-   const blob=new Blob([JSON.stringify({format:'hanzi-pocket-preview',version:2,state:{...state,history:[]}},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='hanzi-pocket-preview-backup.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
+   if(config.backup){void config.backup(exportable()).catch(error=>{message=error.message;render();});return;}
+   const blob=new Blob([JSON.stringify({format:'hanzi-pocket-preview',version:2,state:exportable()},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='hanzi-pocket-backup.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
   }
   finish();
  });
+
  app.addEventListener('submit',async event=>{
   const form=event.target;if(!form.dataset.form)return;event.preventDefault();if(saving||updating)return;const f=new FormData(form),groupIds=selectedGroups(form),next=structuredClone(state);let done;
   try{
-   if(form.dataset.form==='group'){
+   if(form.dataset.form==='ai-config'){
+    const rawUrl=String(f.get('aiUrl')??'').trim().replace(/\/+$/,'');
+    if(rawUrl&&!/^https?:\/\//i.test(rawUrl))throw new Error('Enter a valid https:// Worker URL.');
+    next.aiUrl=rawUrl;next.aiToken=String(f.get('aiToken')??'').trim();
+    done=()=>{message='AI service settings saved.';};
+   }else if(form.dataset.form==='sgroup'){
+    const name=String(f.get('name')??'').trim();if(!name||name.length>80)throw new Error('Enter a collection name between 1 and 80 characters.');
+    const id=crypto.randomUUID();next.sentenceGroups.push({id,name});
+    done=()=>{modal='sentence-decks';message='Sentence collection created.';};
+   }else if(form.dataset.form==='sentence'){
+    const en=String(f.get('en')??'').trim(),zh=String(f.get('zh')??'').trim();
+    let py=String(f.get('pinyin')??'').trim();
+    if(!en||!zh)throw new Error('Enter both an English sentence and a Chinese sentence.');
+    if(!py&&ling)py=await ling.autoPinyin(zh,byHanzi,config.lookup);
+    const sgIds=f.getAll('sgroups').map(String).filter(id=>next.sentenceGroups.some(g=>g.id===id));
+    if(editingSentence){
+     const item=next.sentences.find(s=>s.id===editingSentence);
+     if(!item)throw new Error('This sentence no longer exists.');
+     Object.assign(item,{en,zh,pinyin:py,groupIds:sgIds});
+    }else{
+     next.sentences.unshift({id:'sent-'+crypto.randomUUID(),en,zh,pinyin:py,groupIds:sgIds,createdAt:Date.now()});
+    }
+    done=()=>{editingSentence=null;modal=null;curSentence=null;sentenceView='practice';sentenceIndex=0;message='Saved to your Sentence Pocket.';};
+   }else if(form.dataset.form==='group'){
     const name=String(f.get('name')??'').trim();if(!name||name.length>80)throw new Error('Enter a collection name between 1 and 80 characters.');
     if(editingGroup){const g=next.groups.find(g=>g.id===editingGroup);if(!g)throw new Error('This collection no longer exists.');g.name=name;}
     else{const id=crypto.randomUUID();next.groups.push({id,name});for(const wid of pendingIds){ensureSaved(wid,next);next.memberships[wid]=[...new Set([...(next.memberships[wid]??[]),id])];}}
@@ -239,15 +863,18 @@
     if(editingWord){const old=byId.get(editingWord);if(!old)throw new Error('This word no longer exists.');if(old.source==='personal')w={...old,h,p,m};else if(old.h!==h||old.p!==p||old.m!==m){w={id:crypto.randomUUID(),h,p,m,source:'personal'};next.saved=next.saved.map(id=>id===old.id?w.id:id);next.memberships[w.id]=next.memberships[old.id]??[];delete next.memberships[old.id];for(const mode of ['normal','dictation']){const prior=next.progress[old.source+':'+mode+':'+old.id];if(prior)next.progress['personal:'+mode+':'+w.id]=structuredClone(prior);}}}
     if(w.source==='personal'){next.customWords=next.customWords.filter(v=>v.id!==w.id);next.customWords.push(w);}
     if(!next.saved.includes(w.id))next.saved.push(w.id);next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];
-    done=()=>{const index=words.findIndex(v=>v.id===w.id);if(index<0)words.push(w);else words[index]=w;byId.set(w.id,w);editingWord=null;modal=null;message='Word saved to My Pocket.';};
+    done=()=>{const index=words.findIndex(v=>v.id===w.id);if(index<0)words.push(w);else words[index]=w;byId.set(w.id,w);byHanzi.set(w.h,w);editingWord=null;modal=null;message='Word saved to My Pocket.';};
    }
    if(done)await commit(next,done);
   }catch(e){form.querySelector('[data-form-error]').textContent=e.message;}
  });
+
+ // Horizontal Flashcard Swipe Gestures (exact v3.1.3 capture handoff + directional visual stamps!)
  function cancelDrag(){
-  const previous=drag;drag=null;const face=app.querySelector('.hp-reveal');if(face){face.classList.remove('hp-dragging');face.style.transform='';}
+  const previous=drag;drag=null;const face=app.querySelector('.hp-reveal');
+  if(face){face.classList.remove('hp-dragging','hp-drag-correct','hp-drag-incorrect');face.style.transform='';}
   if(previous?.moved)blockedUntil=Date.now()+450;
-  if(previous?.captured)try{app.releasePointerCapture?.(previous.id);}catch{/* The browser may already have released it. */}
+  if(previous?.captured)try{app.releasePointerCapture?.(previous.id);}catch{/* Browser may already have released it. */}
  }
  app.addEventListener('pointerdown',e=>{
   if(saving||updating)return;
@@ -259,10 +886,16 @@
   if(!drag||e.pointerId!==drag.id)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
   if(Math.max(Math.abs(dx),Math.abs(dy))>10){drag.moved=true;blockedUntil=Date.now()+450;}
   if(!drag.revealed||!state.revealed)return;
-  // The browser cannot pan this surface. Only X controls a review gesture;
-  // early vertical drift must not discard a later left/right swipe.
   if(!drag.horizontal&&Math.abs(dx)>12){drag.horizontal=true;try{app.setPointerCapture?.(e.pointerId);drag.captured=true;}catch{}}
-  if(drag.horizontal){const face=app.querySelector('.hp-reveal');if(face){face.classList.add('hp-dragging');face.style.transform=`translateX(${dx}px)`;}}
+  if(drag.horizontal){
+   const face=app.querySelector('.hp-reveal');
+   if(face){
+    face.classList.add('hp-dragging');
+    face.classList.toggle('hp-drag-correct',dx<-18);
+    face.classList.toggle('hp-drag-incorrect',dx>18);
+    face.style.transform=`translateX(${dx}px)`;
+   }
+  }
  });
  app.addEventListener('pointerup',e=>{
   if(!drag||drag.id!==e.pointerId)return;const previous=drag,dx=e.clientX-previous.x;
@@ -271,10 +904,10 @@
   if(previous.horizontal&&Math.abs(dx)>75&&state.study&&state.revealed&&previous.word===ensureQueue()[0])answer(dx<0);
  });
  app.addEventListener('pointercancel',e=>{if(drag?.id===e.pointerId)cancelDrag();});
- // Touch first captures the pressed child, then transfers to app for swiping.
- // Its bubbling loss belongs to that child, not to our ongoing app capture.
  app.addEventListener('lostpointercapture',e=>{if(e.target===app&&drag?.id===e.pointerId)cancelDrag();});
  window.addEventListener('blur',cancelDrag);
+ window.addEventListener('online',()=>{if(!saving&&!modal)render();});
+ window.addEventListener('offline',()=>{if(!saving&&!modal)render();});
  app.addEventListener('change',async event=>{const field=event.target;if(!field.matches('[data-restore-backup],[data-import-csv]')||!field.files?.[0])return;try{const text=await field.files[0].text();if(field.matches('[data-restore-backup]')){if(!confirm('Restore this Pocket backup? A recovery copy of your current Pocket will be kept.'))return;await config.restore(text);}else await config.importCSV(text,structuredClone(state));}catch(error){message=error.message;render();}});
  window.addEventListener('pocket-status',()=>{if(saving)return;if(modal==='settings')render();else syncUpdateNotice();});
  window.addEventListener('pagehide',stopAudio);window.speechSynthesis?.getVoices();restore();if(state.study&&state.mode==='characters'){try{await prepareCharacters();}catch(error){state.study=false;message=error.message;}}render();

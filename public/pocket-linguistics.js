@@ -1,0 +1,201 @@
+(function(scope){
+ 'use strict';
+ const MARKS={a:['ā','á','ǎ','à'],e:['ē','é','ě','è'],i:['ī','í','ǐ','ì'],o:['ō','ó','ǒ','ò'],u:['ū','ú','ǔ','ù'],'ü':['ǖ','ǘ','ǚ','ǜ']};
+ function toneMarks(value){
+  return String(value??'').split(/\s+/).map(syl=>{
+   let text=syl.replace(/u:|v/gi,'ü');
+   const m=text.match(/([0-5])$/);
+   if(!m)return text;
+   const tone=Number(m[1]);text=text.slice(0,-1);
+   if(tone===0||tone===5)return text;
+   const lower=text.toLowerCase();
+   let idx=lower.indexOf('a');
+   if(idx<0)idx=lower.indexOf('e');
+   if(idx<0&&lower.includes('ou'))idx=lower.indexOf('o');
+   if(idx<0){for(let i=text.length-1;i>=0;i--)if(MARKS[lower[i]]){idx=i;break;}}
+   if(idx<0)return text;
+   const rep=MARKS[lower[idx]][tone-1];
+   return text.slice(0,idx)+(text[idx]===text[idx].toUpperCase()?rep.toUpperCase():rep)+text.slice(idx+1);
+  }).join(' ');
+ }
+
+ // Curated fallback measure words for common HSK/STEM nouns missing CL: tags in CC-CEDICT
+ const CURATED_CL={
+  '老师':[{h:'位',p:'wèi'},{h:'名',p:'míng'}],
+  '学生':[{h:'名',p:'míng'},{h:'个',p:'gè'}],
+  '医生':[{h:'位',p:'wèi'},{h:'名',p:'míng'}],
+  '烧杯':[{h:'个',p:'gè'},{h:'只',p:'zhī'}],
+  '试管':[{h:'支',p:'zhī'},{h:'根',p:'gēn'}],
+  '烧瓶':[{h:'个',p:'gè'},{h:'只',p:'zhī'}],
+  '规律':[{h:'条',p:'tiáo'},{h:'个',p:'gè'}],
+  '算法':[{h:'种',p:'zhǒng'}],
+  '公式':[{h:'个',p:'gè'},{h:'条',p:'tiáo'}],
+  '数据':[{h:'组',p:'zǔ'},{h:'条',p:'tiáo'}],
+  '电路':[{h:'条',p:'tiáo'},{h:'个',p:'gè'}],
+  '导线':[{h:'根',p:'gēn'},{h:'条',p:'tiáo'}],
+  '模型':[{h:'个',p:'gè'}],
+  '溶液':[{h:'份',p:'fèn'},{h:'瓶',p:'píng'}],
+  '样品':[{h:'个',p:'gè'},{h:'份',p:'fèn'}],
+  '实验':[{h:'次',p:'cì'},{h:'个',p:'gè'}],
+  '问题':[{h:'个',p:'gè'}],
+  '方法':[{h:'种',p:'zhǒng'},{h:'个',p:'gè'}],
+  '句子':[{h:'个',p:'gè'},{h:'句',p:'jù'}],
+  '汉字':[{h:'个',p:'gè'}],
+  '假设':[{h:'个',p:'gè'}],
+  '结论':[{h:'个',p:'gè'},{h:'条',p:'tiáo'}],
+  '方程':[{h:'个',p:'gè'}],
+  '函数':[{h:'个',p:'gè'}],
+  '向量':[{h:'个',p:'gè'}],
+  '矩阵':[{h:'个',p:'gè'}],
+  '图表':[{h:'张',p:'zhāng'},{h:'幅',p:'fú'}],
+  '地图':[{h:'张',p:'zhāng'}],
+  '照片':[{h:'张',p:'zhāng'}],
+  '电脑':[{h:'台',p:'tái'}],
+  '手机':[{h:'部',p:'bù'},{h:'台',p:'tái'}],
+  '地铁':[{h:'趟',p:'tàng'},{h:'列',p:'liè'}],
+  '衣服':[{h:'件',p:'jiàn'}],
+  '鞋子':[{h:'双',p:'shuāng'},{h:'只',p:'zhī'}],
+  '桌子':[{h:'张',p:'zhāng'}],
+  '椅子':[{h:'把',p:'bǎ'}],
+  '笔':[{h:'支',p:'zhī'}],
+  '鱼':[{h:'条',p:'tiáo'}],
+  '狗':[{h:'只',p:'zhī'},{h:'条',p:'tiáo'}],
+  '猫':[{h:'只',p:'zhī'}],
+  '树':[{h:'棵',p:'kē'}],
+  '花':[{h:'朵',p:'duǒ'},{h:'束',p:'shù'}],
+  '河':[{h:'条',p:'tiáo'}],
+  '山':[{h:'座',p:'zuò'}],
+  '桥':[{h:'座',p:'zuò'}]
+ };
+
+ function parseCLFromMeaning(meaning){
+  const text=String(meaning??'');
+  if(!/CL:/i.test(text))return [];
+  const results=[],seen=new Set();
+  const blocks=text.match(/CL:[^;)]+/gi)||[];
+  for(const block of blocks){
+   const body=block.slice(3);
+   for(const raw of body.split(',')){
+    const m=raw.trim().match(/^([^\[\s]+)\[([^\]]+)\]/);
+    if(!m)continue;
+    const forms=m[1].split('|');
+    const hanzi=(forms[1]||forms[0]).trim();
+    if(!/\p{Script=Han}/u.test(hanzi)||seen.has(hanzi))continue;
+    seen.add(hanzi);
+    results.push({h:hanzi,p:toneMarks(m[2].trim())});
+   }
+  }
+  return results;
+ }
+
+ function cleanMeaning(meaning){
+  return String(meaning??'')
+   .replace(/\(\s*CL:[^)]*\)/gi,'')
+   .replace(/;\s*CL:[^;]+/gi,'')
+   .replace(/\bCL:[^;]+;?\s*/gi,'')
+   .replace(/\s{2,}/g,' ')
+   .replace(/^[;\s]+|[;\s]+$/g,'')
+   .trim()||String(meaning??'').trim();
+ }
+
+ function shortEnglish(meaning){
+  const cleaned=cleanMeaning(meaning)
+   .replace(/\([^)]*\)/g,'')
+   .replace(/\[[^\]]*\]/g,'')
+   .split(/[;,/]/)[0]
+   .trim();
+  return cleaned||cleanMeaning(meaning).slice(0,28);
+ }
+
+ const clCache=new Map();
+
+ function syncMeasureWords(hanzi,meaning){
+  const h=String(hanzi??'').trim();
+  const fromMeaning=parseCLFromMeaning(meaning);
+  if(fromMeaning.length)return fromMeaning.slice(0,3);
+  if(clCache.has(h))return clCache.get(h);
+  if(Object.hasOwn(CURATED_CL,h))return CURATED_CL[h].slice(0,3);
+  return [];
+ }
+
+ async function resolveMeasureWords(hanzi,meaning,lookupFn){
+  const h=String(hanzi??'').trim();
+  const immediate=syncMeasureWords(h,meaning);
+  if(immediate.length)return immediate;
+  if(!h||!lookupFn||!/\p{Script=Han}/u.test(h))return [];
+  try{
+   const entries=await lookupFn(h);
+   const found=[],seen=new Set();
+   for(const entry of entries||[]){
+    for(const item of parseCLFromMeaning(entry.meaning)){
+     if(!seen.has(item.h)){seen.add(item.h);found.push(item);}
+    }
+   }
+   const sliced=found.slice(0,3);
+   clCache.set(h,sliced);
+   return sliced;
+  }catch{return [];}
+ }
+
+ // Longest-match offline Chinese sentence segmenter using local vocabulary + dictionary lookup
+ async function segmentSentence(sentence,byHanzi,lookupFn){
+  const chars=[...String(sentence??'').trim()];
+  const tokens=[];
+  let i=0;
+  const isHan=c=>/\p{Script=Han}/u.test(c);
+
+  while(i<chars.length){
+   if(!isHan(chars[i])){
+    let buf=chars[i++];
+    while(i<chars.length&&!isHan(chars[i]))buf+=chars[i++];
+    tokens.push({h:buf,p:'',m:'',plain:true});
+    continue;
+   }
+   let matched=null;
+   const maxLen=Math.min(4,chars.length-i);
+   for(let len=maxLen;len>=1;len--){
+    const slice=chars.slice(i,i+len).join('');
+    if(![...slice].every(isHan))continue;
+    if(byHanzi&&byHanzi.has(slice)){
+     const w=byHanzi.get(slice);
+     matched={h:w.h,p:w.p,m:cleanMeaning(w.m),wordId:w.id,plain:false,len};
+     break;
+    }
+    if(lookupFn){
+     try{
+      const entries=await lookupFn(slice);
+      if(entries&&entries.length){
+       const best=entries.find(e=>!/surname|variant of|abbr\./i.test(e.meaning))||entries[0];
+       matched={h:slice,p:best.pinyin,m:cleanMeaning(best.meaning),wordId:null,plain:false,len};
+       break;
+      }
+     }catch{/* Continue with shorter match */}
+    }
+   }
+   if(matched){
+    tokens.push({h:matched.h,p:matched.p,m:matched.m,wordId:matched.wordId,plain:false});
+    i+=matched.len;
+   }else{
+    tokens.push({h:chars[i],p:'',m:'No standalone dictionary entry',wordId:null,plain:false});
+    i++;
+   }
+  }
+  return tokens;
+ }
+
+ async function autoPinyin(sentence,byHanzi,lookupFn){
+  const tokens=await segmentSentence(sentence,byHanzi,lookupFn);
+  return tokens.map(t=>t.plain?t.h:(t.p||t.h)).join(' ').replace(/\s+([，。！？、；：,.!?;:])/g,'$1').trim();
+ }
+
+ scope.HanziPocketLinguistics=Object.freeze({
+  toneMarks,
+  parseCLFromMeaning,
+  cleanMeaning,
+  shortEnglish,
+  syncMeasureWords,
+  resolveMeasureWords,
+  segmentSentence,
+  autoPinyin
+ });
+})(typeof window==='undefined'?globalThis:window);
