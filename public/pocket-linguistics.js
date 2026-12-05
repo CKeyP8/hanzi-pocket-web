@@ -19,7 +19,6 @@
   }).join(' ');
  }
 
- // Curated fallback measure words for common HSK/STEM nouns missing CL: tags in CC-CEDICT
  const CURATED_CL={
   '老师':[{h:'位',p:'wèi'},{h:'名',p:'míng'}],
   '学生':[{h:'名',p:'míng'},{h:'个',p:'gè'}],
@@ -98,13 +97,40 @@
    .trim()||String(meaning??'').trim();
  }
 
+ // Accurate, unambiguous English gloss for Word Soup & compact displays:
+ // Removes metadata noise (surname/variant/abbr/CL/register tags) and preserves up to 2 clear senses.
  function shortEnglish(meaning){
-  const cleaned=cleanMeaning(meaning)
-   .replace(/\([^)]*\)/g,'')
-   .replace(/\[[^\]]*\]/g,'')
-   .split(/[;,/]/)[0]
-   .trim();
-  return cleaned||cleanMeaning(meaning).slice(0,28);
+  const base=cleanMeaning(meaning);
+  const parts=base.split(/\s*;\s*/)
+   .map(part=>part
+    .replace(/^\((?:coll\.|fig\.|lit\.|formal|dialect|loanword|idiom|old|archaic|humble|polite|derog\.|slang|Tw|PRC|esp\.|usu\.|also)\)\s*/gi,'')
+    .replace(/\[[^\]]*\]/g,'')
+    .replace(/\s{2,}/g,' ')
+    .trim())
+   .filter(part=>part&&!/^(?:surname\b|variant of\b|old variant of\b|abbr\. for\b|see also\b|see\s+\p{Script=Han}|also written\b|also pr\.|used in\b|Kangxi radical\b|classifier for\b|bound form\b)/iu.test(part));
+
+  if(!parts.length)return base.slice(0,48);
+  const picked=[];
+  let len=0;
+  for(const p of parts){
+   const nextLen=len+(picked.length?2:0)+p.length;
+   if(picked.length===0){
+    picked.push(p.length>46?p.slice(0,45).trim()+'…':p);
+    len=picked[0].length;
+   }else if(picked.length<2&&nextLen<=48){
+    picked.push(p);
+    len=nextLen;
+   }
+  }
+  return picked.join('; ');
+ }
+
+ function isSoupFriendly(word){
+  if(!word||!word.h||!word.m||!/\p{Script=Han}/u.test(word.h))return false;
+  const cleaned=cleanMeaning(word.m);
+  if(/^(?:surname\b|variant of\b|abbr\. for\b|modal particle|structural particle|aspect particle|auxiliary word|interjection)/i.test(cleaned))return false;
+  const gloss=shortEnglish(word.m);
+  return gloss.length>=2&&!/^(?:used in|see\s)/i.test(gloss);
  }
 
  const clCache=new Map();
@@ -137,7 +163,6 @@
   }catch{return [];}
  }
 
- // Longest-match offline Chinese sentence segmenter using local vocabulary + dictionary lookup
  async function segmentSentence(sentence,byHanzi,lookupFn){
   const chars=[...String(sentence??'').trim()];
   const tokens=[];
@@ -169,7 +194,7 @@
        matched={h:slice,p:best.pinyin,m:cleanMeaning(best.meaning),wordId:null,plain:false,len};
        break;
       }
-     }catch{/* Continue with shorter match */}
+     }catch{/* Continue */}
     }
    }
    if(matched){
@@ -193,6 +218,7 @@
   parseCLFromMeaning,
   cleanMeaning,
   shortEnglish,
+  isSoupFriendly,
   syncMeasureWords,
   resolveMeasureWords,
   segmentSentence,

@@ -1,8 +1,7 @@
 (function(scope){
  'use strict';
 
- // Curated HSK 1–5 grammar bank: both single connectors/particles (with Pinyin) and full structures.
- // The app automatically rotates between connectors, structures, and open (free) rounds.
+ // Curated HSK 1–5 grammar bank (connectors/particles WITH Pinyin + full structures).
  const GRAMMAR={
   1:[
    {kind:'connector',title:'在',pinyin:'zài',meaning:'At a place (在 + place + verb)',example:'我在图书馆看书。 (Wǒ zài túshūguǎn kàn shū. — I read at the library.)'},
@@ -53,7 +52,6 @@
   ]
  };
 
- // Extra curated offline Daily Sentences (HSK everyday + STEM) for unlimited Next
  const BUILTIN_SENTENCES={
   hsk:[
    {id:'ds-h1',tag:'HSK 2 · Everyday',en:'Because it is raining outside, let us study Chinese in the library today.',zh:'因为外面下雨，今天我们在图书馆学习中文。',pinyin:'Yīnwèi wàimiàn xiàyǔ, jīntiān wǒmen zài túshūguǎn xuéxí Zhōngwén.'},
@@ -96,13 +94,14 @@
   return 'src:'+(word.source||'other');
  }
 
- // Difficulty 1: 2 standard + 1 bonus (closely related — same bucket when possible)
- // Difficulty 2: 3 standard + 2 bonus (lightly mixed — 2 buckets when possible)
- // Difficulty 3: 4 standard + 2 bonus (wild — maximally unrelated buckets)
+ // v3.4 Unified Pool Rules:
+ // Level 1: 5 words -> use at least 2 to win (closely related)
+ // Level 2: 5 words -> use at least 3 to win (lightly mixed)
+ // Level 3: 6 words -> use at least 4 to win (wild & unrelated)
  const DIFF_CONFIG={
-  1:{std:2,bonus:1,label:'Closely related words'},
-  2:{std:3,bonus:2,label:'Lightly mixed topics'},
-  3:{std:4,bonus:2,label:'Wild & unrelated mix'}
+  1:{poolSize:5,minRequired:2,label:'Pool of 5 · use at least 2 to win'},
+  2:{poolSize:5,minRequired:3,label:'Pool of 5 · use at least 3 to win'},
+  3:{poolSize:6,minRequired:4,label:'Pool of 6 · use at least 4 to win'}
  };
 
  function pickRule(hskLevel,roundIndex,rng=Math.random){
@@ -110,7 +109,6 @@
   const pool=GRAMMAR[lv]||GRAMMAR[2];
   const connectors=pool.filter(r=>r.kind==='connector');
   const structures=pool.filter(r=>r.kind==='structure');
-  // Automatic natural cycle: ~35% connector, ~35% structure, ~30% open/free round
   const slot=(roundIndex??Math.floor(rng()*10))%10;
   if(slot===2||slot===6||slot===9)return {kind:'free',hskLevel:lv};
   const chosen=(slot%2===0&&connectors.length)?connectors:structures;
@@ -121,7 +119,9 @@
  function generateRound({pool,hskLevel=2,difficulty=1,roundIndex=0,memberships={},rng=Math.random}){
   const diff=Math.max(1,Math.min(3,Number(difficulty)||1));
   const cfg=DIFF_CONFIG[diff];
-  const valid=pool.filter(w=>w&&w.h&&w.m&&/\p{Script=Han}/u.test(w.h));
+  const ling=scope.HanziPocketLinguistics;
+  const friendly=pool.filter(w=>ling?ling.isSoupFriendly(w):(w&&w.h&&w.m&&/\p{Script=Han}/u.test(w.h)));
+  const valid=friendly.length>=cfg.minRequired?friendly:pool.filter(w=>w&&w.h&&w.m&&/\p{Script=Han}/u.test(w.h));
   if(!valid.length)return null;
 
   const byBucket=new Map();
@@ -131,63 +131,51 @@
    byBucket.get(b).push(w);
   }
   const bucketKeys=shuffle([...byBucket.keys()],rng);
-  const totalNeeded=cfg.std+cfg.bonus;
-  const chosen=[];
-  const usedIds=new Set();
-  const addWord=w=>{if(w&&!usedIds.has(w.id)){usedIds.add(w.id);chosen.push(w);}};
+  const chosen=[],usedIds=new Set(),usedHanzi=new Set();
+  const addWord=w=>{
+   if(!w||usedIds.has(w.id)||usedHanzi.has(w.h))return;
+   usedIds.add(w.id);usedHanzi.add(w.h);chosen.push(w);
+  };
 
   if(diff===1){
-   // Prefer one cohesive bucket so words relate naturally
-   const bestBucket=bucketKeys.find(k=>byBucket.get(k).length>=totalNeeded)||bucketKeys[0];
-   for(const w of shuffle(byBucket.get(bestBucket),rng)){
-    addWord(w);if(chosen.length>=totalNeeded)break;
-   }
+   const bestBucket=bucketKeys.find(k=>byBucket.get(k).length>=cfg.poolSize)||bucketKeys[0];
+   for(const w of shuffle(byBucket.get(bestBucket),rng)){addWord(w);if(chosen.length>=cfg.poolSize)break;}
   }else if(diff===2){
-   // Blend from up to 2 buckets
-   const pair=bucketKeys.slice(0,2);
-   const queues=pair.map(k=>shuffle(byBucket.get(k),rng));
+   const queues=bucketKeys.slice(0,2).map(k=>shuffle(byBucket.get(k),rng));
    let idx=0;
-   while(chosen.length<totalNeeded&&queues.some(q=>q.length)){
+   while(chosen.length<cfg.poolSize&&queues.some(q=>q.length)){
     const q=queues[idx%queues.length];
     if(q.length)addWord(q.shift());
     idx++;
    }
   }else{
-   // Maximize unrelatedness: round-robin across distinct buckets
    const queues=bucketKeys.map(k=>shuffle(byBucket.get(k),rng));
    let idx=0;
-   while(chosen.length<totalNeeded&&queues.some(q=>q.length)){
+   while(chosen.length<cfg.poolSize&&queues.some(q=>q.length)){
     const q=queues[idx%queues.length];
     if(q.length)addWord(q.shift());
     idx++;
    }
   }
 
-  // Top up from remaining valid pool if needed
-  if(chosen.length<totalNeeded){
-   for(const w of shuffle(valid,rng)){
-    addWord(w);if(chosen.length>=totalNeeded)break;
-   }
+  if(chosen.length<cfg.poolSize){
+   for(const w of shuffle(valid,rng)){addWord(w);if(chosen.length>=cfg.poolSize)break;}
   }
 
-  const ling=scope.HanziPocketLinguistics;
-  const mapWord=w=>({
+  const poolWords=chosen.slice(0,cfg.poolSize).map(w=>({
    id:w.id,
    hanzi:w.h,
    pinyin:w.p,
-   en:ling?ling.shortEnglish(w.m):String(w.m).split(/[;,]/)[0].trim()
-  });
-
-  const standardWords=chosen.slice(0,Math.min(cfg.std,chosen.length)).map(mapWord);
-  const bonusWords=chosen.slice(standardWords.length,standardWords.length+cfg.bonus).map(mapWord);
+   en:ling?ling.shortEnglish(w.m):String(w.m).split(';')[0].trim()
+  }));
 
   return {
    id:'soup-'+Date.now()+'-'+Math.floor(rng()*1e5),
    hskLevel:Math.max(1,Math.min(5,Number(hskLevel)||2)),
    difficulty:diff,
    diffLabel:cfg.label,
-   standardWords,
-   bonusWords,
+   minRequired:Math.min(cfg.minRequired,poolWords.length),
+   poolWords,
    rule:pickRule(hskLevel,roundIndex,rng)
   };
  }
@@ -195,9 +183,7 @@
  function generateDailySentence(topic='hsk',recent=[],rng=Math.random){
   const avoid=new Set(recent);
   const key=topic==='stem'?'stem':'hsk';
-  // Mix curated bank + HPListening dynamic sentence generator for endless variety
-  const candidates=[];
-  for(const item of BUILTIN_SENTENCES[key])candidates.push(item);
+  const candidates=[...BUILTIN_SENTENCES[key]];
   if(scope.HPListening?.generate){
    for(let i=0;i<3;i++){
     try{

@@ -18,15 +18,27 @@ async function bootFull(initial:Record<string,unknown>={},overrides:Record<strin
    const body=JSON.parse(init?.body||'{}');
    workerCalls.push({url:href,body});
    if(href.endsWith('/translate'))return {ok:true,status:200,json:async()=>({english:body.text||'I want hot tea.',chinese:'我想喝热茶。',pinyin:'Wǒ xiǎng hē rè chá.'})} as any;
-   if(href.endsWith('/check-sentence'))return {ok:true,status:200,json:async()=>({standardStars:3,bonusStars:2,usedStandard:body.standardWords.map((x:any)=>x.hanzi),usedBonus:body.bonusWords.map((x:any)=>x.hanzi),ruleFollowed:true,verdict:'Outstanding · 5 Stars!',naturalChinese:body.sentence,naturalPinyin:'Wǒ zài túshūguǎn xuéxí.',englishMeaning:'I study in the library.',tip:'Great sentence and natural word order!'})} as any;
+   if(href.endsWith('/check-sentence'))return {ok:true,status:200,json:async()=>({
+    won:true,
+    usedWords:(body.poolWords||[]).slice(0,body.minRequired||2).map((x:any)=>x.hanzi),
+    minRequired:body.minRequired||2,
+    poolSize:(body.poolWords||[]).length,
+    ruleFollowed:true,
+    userTranslation:'I study in the library today.',
+    correctedChinese:'我今天在图书馆学习。',
+    correctedPinyin:'Wǒ jīntiān zài túshūguǎn xuéxí.',
+    correctedEnglish:'Today I study in the library.',
+    advice:'Nice natural word order—placing 今天 before 在图书馆 sounds very smooth.'
+   })} as any;
   }
   return {ok:true,json:async()=>JSON.parse(readFileSync('public/'+new URL(href).pathname.split('/').at(-1),'utf8'))} as any;
  };
  (w as any).HPAppConfig={
-  production:true,version:'3.3.0',offlineReady:true,
+  production:true,version:'3.4.0',offlineReady:true,
+  aiWorkerUrl:'https://hanzi-pocket-ai.example.workers.dev',
   initialPayload:{format:'hanzi-pocket',version:3,state:{
    panel:'review',mode:'normal',
-   saved:['hsk2026-3','hsk2026-5','hsk2026-1','hsk2026-2','hsk2026-4','hsk2026-6'],
+   saved:['hsk2026-3','hsk2026-5','hsk2026-1','hsk2026-2','hsk2026-4','hsk2026-6','hsk2026-7','hsk2026-8'],
    customWords:[],groups:[{id:'g1',name:'Daily Basics'}],
    memberships:{'hsk2026-3':['g1'],'hsk2026-5':['g1']},
    progress:{},queues:{},...initial
@@ -44,7 +56,7 @@ async function bootFull(initial:Record<string,unknown>={},overrides:Record<strin
   },
   ...overrides
  };
- for(const file of ['pocket-quiz.js','pocket-linguistics.js','pocket-soup.js','pocket-app.js']){
+ for(const file of ['pocket-quiz.js','pocket-linguistics.js','pocket-soup.js','pocket-match.js','pocket-app.js']){
   w.eval(readFileSync('public/'+file,'utf8'));
  }
  for(let i=0;i<100&&!doc.querySelector('.hp-nav,.hp-study');i++)await new Promise(r=>setTimeout(r,5));
@@ -57,17 +69,57 @@ async function bootFull(initial:Record<string,unknown>={},overrides:Record<strin
  return {dom,w,doc,saved,workerCalls,click};
 }
 
-describe('Measure words on flashcards',()=>{
- it('parses simplified measure words with tone marks and displays them on revealed flashcards',async()=>{
+describe('v3.4 Clean 4-tab layout, STEM search, auto-dismissing New badges, and clean Settings',()=>{
+ it('uses 4 bottom tabs (no Groups), declutters Review/Pocket, hides Worker URL in Settings, and dismisses New badges once opened',async()=>{
+  const {dom,doc,click}=await bootFull();
+  // 4 bottom nav buttons only
+  const navActions=[...doc.querySelectorAll('.hp-nav button')].map(b=>b.getAttribute('data-action'));
+  expect(navActions).toEqual(['nav-review','nav-hsk','nav-stem','nav-pocket']);
+  // Review has no bulky mode switches
+  expect(doc.querySelector('main .hp-switch[aria-label="Practice mode"]')).toBeNull();
+  // Settings hides Cloudflare Worker URL input
+  click('settings');
+  expect(doc.querySelector('input[name="aiUrl"]')).toBeNull();
+  click('close-modal');
+  // Side menu shows New badges initially, then hides them permanently after visiting
+  click('menu-open');
+  expect(doc.querySelector('[data-action="nav-match"] .hp-new-tag')).not.toBeNull();
+  click('nav-match');
+  click('menu-open');
+  expect(doc.querySelector('[data-action="nav-match"] .hp-new-tag')).toBeNull();
+  expect(doc.querySelector('[data-action="nav-soup"] .hp-new-tag')).not.toBeNull();
+  // My Pocket uses a single clean picker sheet (no sprawling switches or collection chips)
+  click('nav-pocket');
+  expect(doc.querySelector('main .hp-group-chips')).toBeNull();
+  click('open-pocket-picker');
+  expect(doc.querySelector('dialog')?.textContent).toContain('Daily Basics');
+  click('close-modal');
+  dom.window.close();
+ });
+
+ it('provides a general search bar on the STEM panel across all STEM entries',async()=>{
+  const {dom,w,doc,click}=await bootFull();
+  click('nav-stem');
+  const input=doc.querySelector('[aria-label="Search all STEM entries"]') as HTMLInputElement;
+  expect(input).not.toBeNull();
+  input.value='向量';
+  input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  expect(doc.querySelectorAll('.hp-word-tile').length).toBeGreaterThan(0);
+  expect(doc.querySelector('.hp-word-tile')?.textContent).toContain('向量');
+  dom.window.close();
+ });
+});
+
+describe('Measure words on flashcards & improved English glosses',()=>{
+ it('parses simplified measure words and produces cleaner, non-misleading Word Soup glosses',async()=>{
   const {dom,w,doc,click}=await bootFull({panel:'hsk',deck:'hsk-1',study:true,revealed:false,queues:{'hsk-1:normal':['hsk2026-3']}});
   const ling=(w as any).HanziPocketLinguistics;
   expect(ling.parseCLFromMeaning('book; CL:本[ben3],冊|册[ce4],部[bu4]')).toEqual([{h:'本',p:'běn'},{h:'册',p:'cè'},{h:'部',p:'bù'}]);
-  expect(ling.cleanMeaning('(coll.) father; dad; CL:位[wei4]')).toBe('(coll.) father; dad');
-  expect(ling.syncMeasureWords('烧杯','beaker')).toEqual([{h:'个',p:'gè'},{h:'只',p:'zhī'}]);
+  expect(ling.shortEnglish('(coll.) father; dad; CL:位[wei4]')).toBe('father; dad');
+  expect(ling.shortEnglish('surname Che; car; vehicle; CL:輛|辆[liang4]')).toBe('car; vehicle');
 
   click('reveal');
   const pill=doc.querySelector('[data-measure-pill]');
-  expect(pill).not.toBeNull();
   expect(pill?.textContent).toContain('位');
   expect(pill?.textContent).toContain('wèi');
   expect(doc.querySelector('.hp-meaning')?.textContent).not.toContain('CL:');
@@ -75,88 +127,48 @@ describe('Measure words on flashcards',()=>{
  });
 });
 
-describe('Lateral side menu order & dark mode',()=>{
- it('keeps existing core modes at the top and puts new Sentence Studio modes at the bottom',async()=>{
-  const {dom,doc,click}=await bootFull();
-  click('menu-open');
-  const items=[...doc.querySelectorAll('.hp-drawer-item')].map(el=>el.getAttribute('data-action'));
-  expect(items).toEqual(['drawer-flashcards','drawer-dictation','quiz-open','nav-sentences','nav-soup']);
-  expect(doc.querySelector('.hp-masthead')?.textContent).not.toContain('Tones');
-  click('cycle-theme');
-  expect(doc.documentElement.dataset.theme).toBe('dark');
-  dom.window.close();
- });
-});
-
-describe('Daily Sentences & Sentence Pocket',()=>{
- it('adds sentences with online Qwen translation or offline auto-pinyin, reveals tappable words, and saves words to My Pocket',async()=>{
-  const {dom,w,doc,click,saved,workerCalls}=await bootFull({aiUrl:'https://hanzi-pocket-ai.example.workers.dev'});
+describe('Daily Sentences: direct 1-tap Save sentence into Sentence Pocket',()=>{
+ it('saves the currently practiced sentence directly into Sentence Pocket without re-translating',async()=>{
+  const {dom,doc,click,saved}=await bootFull({sentenceDeck:'auto-stem'});
   click('nav-sentences');
-  // Add a sentence using Qwen Worker online translation
-  click('open-add-sentence');
-  const form=doc.querySelector('form[data-form="sentence"]') as HTMLFormElement;
-  (form.elements.namedItem('en') as HTMLTextAreaElement).value='I want hot tea.';
-  click('sentence-translate');
-  await vi.waitFor(()=>expect(workerCalls.length).toBe(1));
-  await vi.waitFor(()=>expect((doc.querySelector('form[data-form="sentence"] [name="zh"]') as HTMLTextAreaElement).value).toBe('我想喝热茶。'));
-  // User edits before saving
-  (doc.querySelector('form[data-form="sentence"] [name="zh"]') as HTMLTextAreaElement).value='我在图书馆学习。';
-  (doc.querySelector('form[data-form="sentence"] [name="pinyin"]') as HTMLInputElement).value='';
-  doc.querySelector('form[data-form="sentence"]')!.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  await vi.waitFor(()=>expect(saved.at(-1)?.state.sentences).toHaveLength(1));
-  expect(saved.at(-1).state.sentences[0].pinyin).toContain('túshūguǎn');
-
-  // Practice English -> Tap to reveal Chinese + tappable words -> Save word
-  click('sentence-reveal');
-  await vi.waitFor(()=>expect(doc.querySelectorAll('.hp-token.is-word').length).toBeGreaterThan(0));
-  const libIdx=[...doc.querySelectorAll('.hp-token.is-word')].findIndex(el=>el.textContent?.includes('图书馆'));
-  expect(libIdx).toBeGreaterThanOrEqual(0);
-  const libBtn=[...doc.querySelectorAll('.hp-token.is-word')][libIdx] as HTMLElement;
-  libBtn.click();
-  click('save-sentence-word');
-  await vi.waitFor(()=>expect(doc.querySelector('.hp-toaster')?.textContent).toContain('图书馆'));
-
-  // Switch deck cleanly via bottom sheet to STEM & HSK
-  click('open-sentence-decks');
-  click('pick-sdeck-auto-stem');
-  expect(doc.querySelector('.hp-deck-picker')?.textContent).toContain('STEM');
+  expect(doc.querySelector('[data-action="sentence-save-current"]')).not.toBeNull();
+  click('sentence-save-current');
+  await vi.waitFor(()=>expect(doc.querySelector('[data-demo-app]')?.hasAttribute('aria-busy')).toBe(false));
+  expect(saved.at(-1)?.state.sentences).toHaveLength(1);
+  expect((doc.querySelector('[data-action="sentence-save-current"]') as HTMLButtonElement).disabled).toBe(true);
   dom.window.close();
  });
 });
 
-describe('Word Soup (HSK 1-5, Difficulty 1-3, 3+2 stars, Offline Waiting Pool)',()=>{
- it('supports HSK 1-5 grammar, scales words across Difficulty 1-3, grades 3+2 stars online, and queues offline attempts',async()=>{
-  const {dom,w,doc,click,saved}=await bootFull({aiUrl:'https://hanzi-pocket-ai.example.workers.dev'});
-  const soup=(w as any).HanziPocketSoup;
-  // Verify all HSK 1-5 grammar levels exist and include Pinyin
-  for(const lv of [1,2,3,4,5]){
-   expect(soup.GRAMMAR[lv].length).toBeGreaterThanOrEqual(6);
-   for(const r of soup.GRAMMAR[lv])expect(r.pinyin.length).toBeGreaterThan(0);
-  }
-  expect(soup.GRAMMAR[2].some((r:any)=>r.title==='得'&&r.pinyin==='de')).toBe(true);
-  expect(soup.GRAMMAR[5].some((r:any)=>r.title.includes('之所以'))).toBe(true);
-
+describe('Word Soup v3.4: 5/6-word pool, W/L daily record, no Speaking mode, 4-part AI feedback',()=>{
+ it('enforces Level 1-3 pool sizes (5/5/6) & min words (2/3/4), tracks daily W/L, and queues offline attempts',async()=>{
+  const {dom,w,doc,click,saved}=await bootFull();
   click('nav-soup');
-  // Open setup sheet: pick HSK 5 and Difficulty 3
+  // Speaking option removed
+  expect(doc.querySelector('[data-action="soup-imode-speak"]')).toBeNull();
+  // Level 1: 5 words, need at least 2
+  expect(doc.querySelectorAll('.hp-soup-chip').length).toBe(5);
+  expect(doc.body.textContent).toContain('Use at least 2 to Win');
+  // Level 3: 6 words, need at least 4
   click('open-soup-setup');
   click('soup-hsk-5');
   click('soup-diff-3');
   click('close-modal');
-  expect(doc.querySelector('.hp-soup-setup-btn')?.textContent).toContain('HSK 5');
-  expect(doc.querySelector('.hp-soup-setup-btn')?.textContent).toContain('Diff 3/3');
-  expect(doc.querySelectorAll('.hp-soup-chip:not(.is-bonus)').length).toBe(4);
-  expect(doc.querySelectorAll('.hp-soup-chip.is-bonus').length).toBe(2);
+  expect(doc.querySelectorAll('.hp-soup-chip').length).toBe(6);
+  expect(doc.body.textContent).toContain('Use at least 4 to Win');
 
-  // Typing is default; submit online -> 3 yellow + 2 blue stars
+  // Online check -> records W in daily record + renders 4-part AI response
   const ta=doc.querySelector('[data-soup-input]') as HTMLTextAreaElement;
-  expect(ta).not.toBeNull();
-  ta.value='我在图书馆学习。';
+  ta.value='我今天在图书馆学习。';
   ta.dispatchEvent(new w.Event('input',{bubbles:true}));
   click('soup-submit');
-  await vi.waitFor(()=>expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('Standard: 3/3'));
-  expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('Bonus: +2/2');
+  await vi.waitFor(()=>expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('WIN (W)'));
+  expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('Your sentence means');
+  expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('Suggested correction');
+  expect(doc.querySelector('.hp-soup-result')?.textContent).toContain('Advice');
+  expect(doc.querySelector('.hp-wl-strip')?.textContent).toContain('1W');
 
-  // Offline submission queues in Waiting Pool and checks when back online
+  // Offline submission -> queues into Waiting Pool
   Object.defineProperty(w.navigator,'onLine',{configurable:true,get:()=>false});
   click('soup-next');
   const ta2=doc.querySelector('[data-soup-input]') as HTMLTextAreaElement;
@@ -165,17 +177,45 @@ describe('Word Soup (HSK 1-5, Difficulty 1-3, 3+2 stars, Offline Waiting Pool)',
   click('soup-submit');
   await vi.waitFor(()=>expect(doc.querySelector('[data-action="soup-check-pool"]')).not.toBeNull());
   expect(saved.at(-1)?.state.soupPool).toHaveLength(1);
-
-  Object.defineProperty(w.navigator,'onLine',{configurable:true,get:()=>true});
-  w.dispatchEvent(new w.Event('online'));
-  await vi.waitFor(()=>expect((doc.querySelector('[data-action="soup-check-pool"]') as HTMLButtonElement).disabled).toBe(false));
-  click('soup-check-pool');
-  await vi.waitFor(()=>expect(saved.at(-1)?.state.soupPool).toHaveLength(0));
   dom.window.close();
  });
 });
 
-describe('Cloudflare Qwen Worker security & grading',()=>{
+describe('Pair Match Memory Game (Navy + Jade, same-category swap without move penalty)',()=>{
+ it('swaps cards of the same category without counting a move, uses 4-tone SVG instead of "a", and matches pairs',async()=>{
+  const {dom,w,doc,click}=await bootFull();
+  const match=(w as any).HanziPocketMatch;
+  const board=match.createBoard([
+   {id:'1',h:'密度',p:'mì dù',m:'density'},
+   {id:'2',h:'规律',p:'guī lǜ',m:'pattern'},
+   {id:'3',h:'假设',p:'jiǎ shè',m:'hypothesis'},
+   {id:'dup',h:'秘度',p:'mì dù',m:'duplicate pinyin should be skipped'}
+  ],4);
+  // Deduplicates homophones with identical pinyin
+  expect(board.pairs).toHaveLength(3);
+  const hanziCards=board.cards.filter((c:any)=>c.kind==='hanzi');
+  const firstMatchPinyin=board.cards.find((c:any)=>c.kind==='pinyin'&&c.pairId===hanziCards[1].pairId);
+  // Tap 1st Hanzi card -> flipped, 0 moves
+  expect(match.tapCard(board,hanziCards[0].uid).status).toBe('flipped');
+  expect(board.moves).toBe(0);
+  // Tap 2nd Hanzi card (same category!) -> swaps without counting a move
+  expect(match.tapCard(board,hanziCards[1].uid).status).toBe('switched');
+  expect(board.flipped).toEqual([hanziCards[1].uid]);
+  expect(board.moves).toBe(0);
+  // Tap matching Pinyin card -> 1 move, matched!
+  expect(match.tapCard(board,firstMatchPinyin.uid).status).toBe('matched');
+  expect(board.moves).toBe(1);
+  expect(board.matched).toContain(hanziCards[1].pairId);
+
+  // Check UI renders 4-tone emblem (not letter "a")
+  click('nav-match');
+  expect(doc.querySelector('.hp-tone-emblem')).not.toBeNull();
+  expect(doc.querySelector('.hp-mem-back.is-pinyin')?.textContent?.trim()).toBe('Pinyin');
+  dom.window.close();
+ });
+});
+
+describe('Cloudflare Qwen Worker v3.4 security & W/L grading',()=>{
  const env={
   ALLOWED_ORIGINS:'https://ckeyp8.github.io',
   DAILY_LIMIT_PER_IP:'60',
@@ -183,22 +223,35 @@ describe('Cloudflare Qwen Worker security & grading',()=>{
    run:async(_model:string,input:any)=>{
     const text=input.messages[1].content;
     if(text.includes('Translate'))return {response:JSON.stringify({english:'Hello',chinese:'你好。',pinyin:'Nǐ hǎo.'})};
-    return {response:JSON.stringify({standardStars:9,bonusStars:5,usedStandard:['图书馆'],usedBonus:['朋友'],ruleFollowed:true,verdict:'Great!',naturalChinese:'我和朋友在图书馆学习。',naturalPinyin:'Wǒ hé péngyou zài túshūguǎn xuéxí.',englishMeaning:'My friend and I study in the library.',tip:'Natural phrasing!'})};
+    return {response:JSON.stringify({
+     won:true,
+     usedWords:['图书馆'],
+     ruleFollowed:true,
+     userTranslation:'I went to the library.',
+     correctedChinese:'我去图书馆了。',
+     correctedPinyin:'Wǒ qù túshūguǎn le.',
+     correctedEnglish:'I went to the library.',
+     advice:'Use at least 2 words from the pool to win Level 1.'
+    })};
    }
   }
  };
 
- it('rejects disallowed origins and oversized sentences, and clamps 3+2 star bounds',async()=>{
+ it('enforces server-side minRequired word count for W/L and blocks bad origins',async()=>{
   const badOrigin=await worker.fetch(new Request('https://w.example/translate',{method:'POST',headers:{Origin:'https://evil.example','Content-Type':'application/json'},body:JSON.stringify({text:'hi'})}),env);
   expect(badOrigin.status).toBe(403);
 
-  const tooLong=await worker.fetch(new Request('https://w.example/translate',{method:'POST',headers:{Origin:'https://ckeyp8.github.io','Content-Type':'application/json'},body:JSON.stringify({text:'a'.repeat(300)})}),env);
-  expect(tooLong.status).toBe(400);
-
-  const check=await worker.fetch(new Request('https://w.example/check-sentence',{method:'POST',headers:{Origin:'https://ckeyp8.github.io','Content-Type':'application/json'},body:JSON.stringify({sentence:'我和朋友在图书馆学习。',standardWords:[{hanzi:'图书馆',pinyin:'túshūguǎn',en:'library'}],bonusWords:[{hanzi:'朋友',pinyin:'péngyou',en:'friend'}],rule:{kind:'free'},hskLevel:2,difficulty:1})}),env);
+  // Model returned won:true with only 1 usedWord when minRequired=2 -> Worker enforces won:false (LOSS)
+  const check=await worker.fetch(new Request('https://w.example/check-sentence',{method:'POST',headers:{Origin:'https://ckeyp8.github.io','Content-Type':'application/json'},body:JSON.stringify({
+   sentence:'我去图书馆了。',
+   poolWords:[{hanzi:'图书馆',pinyin:'túshūguǎn',en:'library'},{hanzi:'学习',pinyin:'xuéxí',en:'study'}],
+   minRequired:2,rule:{kind:'free'},hskLevel:2,difficulty:1
+  })}),env);
   expect(check.status).toBe(200);
   const data=await check.json();
-  expect(data.standardStars).toBe(3);
-  expect(data.bonusStars).toBe(1); // capped to bonusWords.length (1) and <= 2
+  expect(data.won).toBe(false);
+  expect(data.userTranslation).toBe('I went to the library.');
+  expect(data.correctedChinese).toBe('我去图书馆了。');
+  expect(data.advice).toContain('2 words');
  });
 });

@@ -20,7 +20,7 @@ describe('Approved production interface',()=>{
   const box=doc.querySelector('[name="groups"][value="course"]') as HTMLInputElement;expect(box).not.toBeNull();box.checked=true;doc.querySelector('form')!.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,5));expect(saved.at(-1).state.memberships['old-word']).toEqual(['course']);dom.window.close();
  });
  it('opens existing Pocket records, uses Flashcards, and retains Settings/offline status',async()=>{
-  const {dom,doc,click}=await boot();expect(doc.body.textContent).toContain('1 saved words');expect(doc.querySelector('[data-action="mode-normal"]')?.textContent).toBe('Flashcards');expect(doc.body.textContent).not.toContain('Preview');
+  const {dom,doc,click}=await boot();expect(doc.body.textContent).toContain('1 saved words');expect(doc.querySelector('[data-action="mode-normal"]')?.textContent).toContain('Flashcards');expect(doc.body.textContent).not.toContain('Preview');
   click('settings');expect(doc.body.textContent).toContain('Ready for offline use');expect(doc.querySelector('[data-restore-backup]')).not.toBeNull();expect(doc.querySelector('[data-import-csv]')).not.toBeNull();dom.window.close();
  });
  it('edits a migrated word without dropping its group or progress, and supports dictionary suggestions',async()=>{
@@ -50,7 +50,7 @@ describe('Confirmed word and collection saves',()=>{
    expect((doc.querySelector('[name="groups"]')as HTMLInputElement).checked).toBe(true);
    const stored=(await database.state.get('active'))!.payload.state as any;expect(stored.saved).toContain(id);expect(stored.memberships[id]).toEqual(['course']);
    first.dom.window.close();first=null;const reopened=await openExperience(database,async()=>{throw new Error('Must not migrate');},[]);
-   second=await boot(reopened.initial.state,{save:reopened.save});second.click('nav-pocket');second.click('group-course');expect(second.doc.querySelector('[data-action="word-'+id+'"]')).not.toBeNull();await reopened.flush();
+   second=await boot(reopened.initial.state,{save:reopened.save});second.click('nav-pocket');second.click('open-pocket-picker');second.click('group-course');expect(second.doc.querySelector('[data-action="word-'+id+'"]')).not.toBeNull();await reopened.flush();
   }finally{first?.dom.window.close();second?.dom.window.close();await database.delete();}
  });
  it('keeps a new word and checked collections in the form until a write succeeds, and supports retry without duplicates',async()=>{

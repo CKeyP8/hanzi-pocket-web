@@ -1,16 +1,10 @@
 /**
  * Hanzi Pocket — Cloudflare Workers AI (Qwen) Relay
  *
- * Exposes two small endpoints for the Hanzi Pocket web/iOS PWA:
- *   POST /translate       — Translates English <-> Chinese for Daily Sentences
- *   POST /check-sentence  — Grades Word Soup attempts (0–3 yellow standard stars + 0–2 bonus stars)
+ * Endpoints:
+ *   POST /translate       — English <-> Simplified Chinese translation + Pinyin for Daily Sentences
+ *   POST /check-sentence  — Grades Word Soup (5/6-word pool, W/L win rule, 4-part feedback)
  *   GET  /health          — Quick status check
- *
- * Security protections:
- *   1. Allowed-origin CORS lock (only answers your GitHub Pages app & local dev)
- *   2. Strict payload & character cap (<= 240 chars)
- *   3. Per-IP daily rate limit
- *   4. Optional APP_TOKEN secret if you want an extra header lock
  */
 
 const FALLBACK_MODELS = [
@@ -23,7 +17,6 @@ const FALLBACK_MODELS = [
 const MAX_BODY_BYTES = 4096;
 const MAX_TEXT_CHARS = 240;
 
-// Lightweight per-isolate daily rate limiter (suitable for small user groups on free tier).
 const ipWindow = new Map();
 
 function dayStamp() {
@@ -36,7 +29,6 @@ function checkRateLimit(ip, limit) {
   const count = ipWindow.get(key) || 0;
   if (count >= limit) return false;
   ipWindow.set(key, count + 1);
-  // Keep map tiny across day rollovers
   if (ipWindow.size > 2000) {
     for (const k of ipWindow.keys()) {
       if (!k.startsWith(today)) ipWindow.delete(k);
@@ -73,7 +65,6 @@ function json(data, status, headers) {
 }
 
 function extractJsonObject(rawText) {
-  // Strip any Qwen3 <think>...</think> reasoning blocks before parsing JSON
   const cleaned = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : cleaned;
@@ -154,35 +145,32 @@ async function handleCheckSentence(body, env) {
   if (!sentence || sentence.length > MAX_TEXT_CHARS) {
     return { status: 400, payload: { error: `Enter a Chinese sentence between 1 and ${MAX_TEXT_CHARS} characters.` } };
   }
-  const standardWords = Array.isArray(body?.standardWords) ? body.standardWords.slice(0, 6) : [];
-  const bonusWords = Array.isArray(body?.bonusWords) ? body.bonusWords.slice(0, 4) : [];
+  // Support unified `poolWords` (v3.4) as well as legacy `standardWords`
+  const poolWords = Array.isArray(body?.poolWords)
+    ? body.poolWords.slice(0, 8)
+    : (Array.isArray(body?.standardWords) ? body.standardWords.slice(0, 8) : []);
+  const difficulty = Math.max(1, Math.min(3, Number(body?.difficulty) || 1));
+  const minRequired = Math.max(1, Math.min(poolWords.length || 4, Number(body?.minRequired) || (difficulty === 3 ? 4 : difficulty === 2 ? 3 : 2)));
   const rule = body?.rule && typeof body.rule === 'object' ? body.rule : { kind: 'free' };
   const hskLevel = Math.max(1, Math.min(5, Number(body?.hskLevel) || 2));
-  const difficulty = Math.max(1, Math.min(3, Number(body?.difficulty) || 1));
 
   const system = [
-    'You are a warm, encouraging, accurate Mandarin Chinese tutor grading a "Word Soup" sentence-building exercise.',
-    'Respond with ONLY a raw JSON object with these exact keys:',
+    'You are a friendly, honest Mandarin Chinese tutor grading a "Word Soup" sentence-building challenge.',
+    'Respond with ONLY a raw JSON object containing these EXACT keys:',
     '{',
-    '  "standardStars": integer 0 to 3,',
-    '  "bonusStars": integer 0 to 2,',
-    '  "usedStandard": array of standard word Chinese strings used accurately,',
-    '  "usedBonus": array of bonus word Chinese strings used accurately,',
-    '  "ruleFollowed": boolean or null (null when rule kind is "free"),',
-    '  "verdict": short headline (max 8 words),',
-    '  "naturalChinese": polished natural Simplified Chinese version of what the learner tried to say,',
-    '  "naturalPinyin": tone-marked pinyin for naturalChinese,',
-    '  "englishMeaning": natural English translation of naturalChinese,',
-    '  "tip": 1 to 2 short, friendly sentences in plain English explaining what worked and any gentle fix.',
+    '  "won": boolean,',
+    '  "usedWords": array of Simplified Chinese word strings from the pool that the learner used accurately,',
+    '  "ruleFollowed": boolean or null (null when grammar requirement is "free"),',
+    '  "userTranslation": faithful English translation of what the learner ACTUALLY wrote (even if slightly awkward),',
+    '  "correctedChinese": natural, polished Simplified Chinese version of the learner’s sentence,',
+    '  "correctedPinyin": accurate tone-marked Hanyu Pinyin for correctedChinese,',
+    '  "correctedEnglish": natural English translation of correctedChinese,',
+    '  "advice": 1 to 3 short, clear sentences in plain English explaining grammar tweaks, word usage, or why it worked well',
     '}',
-    'Scoring rubric:',
-    '- standardStars (0–3 yellow stars):',
-    '  3 = ALL standard words used naturally/correctly, sentence makes clear sense, and the target connector/structure (if required) is used properly.',
-    '  2 = Most standard words used or understandable sentence with a minor grammar/usage slip.',
-    '  1 = Attempted sentence, missing several standard words or major grammar issues.',
-    '  0 = Not a meaningful Chinese sentence or unrelated.',
-    '- bonusStars (0–2 extra stars, strictly earned):',
-    '  Award 1 bonus star per bonus word genuinely and accurately integrated into the sentence (capped at 2). Award 0 if no bonus words were used properly.'
+    'Win / Loss rules:',
+    `- The learner WINS ("won": true) ONLY if: (1) their sentence is understandable Mandarin, (2) they accurately used AT LEAST ${minRequired} distinct words from the provided word pool (listed in usedWords), AND (3) if a grammar connector or structure was required, they used it properly.`,
+    '- Otherwise "won" MUST be false.',
+    '- Always write userTranslation, correctedEnglish, and advice in clear English. Never put markdown outside the JSON.'
   ].join('\n');
 
   const formatWord = w => `${String(w?.hanzi || '').trim()} (${String(w?.pinyin || '').trim()} — ${String(w?.en || '').trim()})`;
@@ -191,34 +179,36 @@ async function handleCheckSentence(body, env) {
     : `Grammar requirement (HSK ${hskLevel} ${rule.kind}): ${rule.title} (${rule.pinyin || ''}) — ${rule.meaning || ''}`;
 
   const user = [
-    `Learner's sentence: ${sentence}`,
-    `Difficulty level: ${difficulty}/3 (HSK ${hskLevel})`,
-    `Standard words (worth 3 yellow stars total): ${standardWords.map(formatWord).join('; ') || 'None'}`,
-    `Bonus words (worth +1 bonus star each, max +2): ${bonusWords.map(formatWord).join('; ') || 'None'}`,
+    `Learner's Chinese sentence: ${sentence}`,
+    `Difficulty level: ${difficulty}/3 (HSK ${hskLevel}) — minimum pool words required to WIN: ${minRequired} out of ${poolWords.length}`,
+    `Word pool: ${poolWords.map(formatWord).join('; ') || 'None'}`,
     ruleLine
   ].join('\n');
 
   const { content, model } = await runQwen(env, system, user);
   const parsed = extractJsonObject(content);
 
-  const clampInt = (v, min, max) => Math.max(min, Math.min(max, Math.round(Number(v) || 0)));
-  const usedStandard = Array.isArray(parsed.usedStandard) ? parsed.usedStandard.map(String) : [];
-  const usedBonus = Array.isArray(parsed.usedBonus) ? parsed.usedBonus.map(String) : [];
-  const maxBonus = Math.min(2, bonusWords.length);
+  const usedWords = Array.isArray(parsed.usedWords)
+    ? [...new Set(parsed.usedWords.map(v => String(v).trim()).filter(Boolean))]
+    : [];
+  const ruleFollowed = rule.kind === 'free' ? null : Boolean(parsed.ruleFollowed);
+  const meetsWordGoal = usedWords.length >= minRequired;
+  const meetsRuleGoal = rule.kind === 'free' ? true : ruleFollowed === true;
+  const won = Boolean(parsed.won) && meetsWordGoal && meetsRuleGoal;
 
   return {
     status: 200,
     payload: {
-      standardStars: clampInt(parsed.standardStars, 0, 3),
-      bonusStars: Math.min(maxBonus, clampInt(parsed.bonusStars, 0, 2)),
-      usedStandard,
-      usedBonus,
-      ruleFollowed: rule.kind === 'free' ? null : Boolean(parsed.ruleFollowed),
-      verdict: String(parsed.verdict || 'Sentence checked!').trim(),
-      naturalChinese: String(parsed.naturalChinese || sentence).trim(),
-      naturalPinyin: String(parsed.naturalPinyin || '').trim(),
-      englishMeaning: String(parsed.englishMeaning || '').trim(),
-      tip: String(parsed.tip || 'Nice practice—keep building sentences with your saved words!').trim(),
+      won,
+      usedWords,
+      minRequired,
+      poolSize: poolWords.length,
+      ruleFollowed,
+      userTranslation: String(parsed.userTranslation || '').trim(),
+      correctedChinese: String(parsed.correctedChinese || sentence).trim(),
+      correctedPinyin: String(parsed.correctedPinyin || '').trim(),
+      correctedEnglish: String(parsed.correctedEnglish || '').trim(),
+      advice: String(parsed.advice || 'Keep practicing with your saved words!').trim(),
       model
     }
   };
@@ -239,12 +229,10 @@ export default {
       return json({ ok: true, service: 'hanzi-pocket-ai', model: env.QWEN_MODEL || FALLBACK_MODELS[0] }, 200, headers);
     }
 
-    // Enforce origin lock on browser requests
     if (origin && allowed.length && !allowed.includes(origin)) {
       return json({ error: 'Origin not allowed.' }, 403, headers);
     }
 
-    // Optional shared secret header check (only enforced if APP_TOKEN secret is set)
     if (env.APP_TOKEN && request.headers.get('X-Pocket-Token') !== env.APP_TOKEN) {
       return json({ error: 'Unauthorized request.' }, 401, headers);
     }
