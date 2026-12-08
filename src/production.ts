@@ -13,7 +13,7 @@ async function start(){
  root.innerHTML='<div class="release-boot"><h1>Opening your Pocket…</h1><p>Your saved words and progress stay on this device.</p></div>';
  const catalog=await loadCatalog();
  const store=await openExperience(new ExperienceDB(),async()=>({backup:await exportBackup(db),sessions:await db.sessions.toArray(),hskSessions:await db.hskSessions.toArray()}),catalog);
- const config={production:true,version:'3.4.0',storageKey:'hanzi-pocket-v3',initialPayload:store.initial,offlineReady:false,offlineError:'',needsUpdate:false,reducedMotion:false,
+ const config={production:true,version:'3.5.0',storageKey:'hanzi-pocket-v3',initialPayload:store.initial,offlineReady:false,offlineError:'',needsUpdate:false,reducedMotion:false,
   aiWorkerUrl:(import.meta.env.VITE_AI_WORKER_URL as string|undefined)??'https://hanzi-pocket-ai.colinkeypernick.workers.dev',
   save:(payload:ExperiencePayload)=>store.save(payload),lookup:suggestions,
   async csv(state:Record<string,unknown>){const words=state.customWords as {id:string;h:string;p:string;m:string}[],saved=state.saved as string[],groups=state.groups as {id:string;name:string;createdAt:number;updatedAt:number}[],memberships=state.memberships as Record<string,string[]>;const all=[...words.map(w=>({id:w.id,hanzi:w.h,pinyin:w.p,meaning:w.m,normalized:w.h,createdAt:0,updatedAt:0})),...catalog].filter(w=>saved.includes(w.id));const data=exportCSV(all,groups,Object.entries(memberships).flatMap(([wordId,groupIds])=>groupIds.map(groupId=>({wordId,groupId}))));const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='hanzi-pocket.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},
@@ -26,13 +26,20 @@ async function start(){
    else payload=validateExperience(value);
    await store.beforeImport();await store.save(payload);location.reload();
   },
-  update:async()=>{await store.flush();await updateApp(true);}
+  update:async()=>{
+   await store.flush();
+   if('serviceWorker'in navigator){
+    const reg=await navigator.serviceWorker.getRegistration();
+    if(!reg?.waiting||reg.waiting.state!=='installed'){config.needsUpdate=false;notify();return;}
+   }
+   await updateApp(true);
+  }
  };
  config.reducedMotion=(await db.preferences.get('preferences'))?.reducedMotion??false;
  Object.assign(window,{HPAppConfig:config});
  const notify=()=>window.dispatchEvent(new Event('pocket-status'));
  const available=()=>{if(!config.needsUpdate){config.needsUpdate=true;notify();}};
- const updateApp=registerSW({immediate:true,onOfflineReady(){config.offlineReady=true;notify();},onNeedRefresh:available,onRegisteredSW(_url,registration){if(registration)watchForUpdates(registration,available);},onRegisterError(error){config.offlineError=error instanceof Error?error.message:'Offline preparation failed. Reconnect and reopen the app.';notify();}});
+ const updateApp=registerSW({immediate:true,onOfflineReady(){config.offlineReady=true;notify();},onNeedRefresh:available,onRegisteredSW(_url,registration){if(registration){if(!registration.waiting||registration.waiting.state!=='installed'){config.needsUpdate=false;notify();}watchForUpdates(registration,available);}},onRegisterError(error){config.offlineError=error instanceof Error?error.message:'Offline preparation failed. Reconnect and reopen the app.';notify();}});
  root.innerHTML='<div id="hp-stem-demo" aria-label="Hanzi Pocket"><div class="hp-phone" data-demo-app><main class="hp-main"><h1>Opening your Pocket…</h1></main></div></div>';
  for(const file of ['pocket-lucide.js','hanzi-writer.min.js','pocket-strokes.js','pocket-quiz.js','pocket-linguistics.js','pocket-soup.js','pocket-match.js','pocket-app.js'])await new Promise<void>((resolve,reject)=>{const script=document.createElement('script');script.src=appAsset(file);script.onload=()=>resolve();script.onerror=()=>reject(new Error('Reconnect and reopen the app to finish downloading this update.'));document.head.append(script);});
  // Existing installations may not receive onOfflineReady again. Inspect one

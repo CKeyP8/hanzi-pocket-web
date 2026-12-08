@@ -132,8 +132,8 @@
     },
     {
       "path": "pocket-app.js",
-      "bytes": 107076,
-      "sha256": "3450912bcab4133c14a27911f818b4670dea1591fe1ad4a498616d3a4d006701"
+      "bytes": 120293,
+      "sha256": "be025ef07cd87055f7ef8d8e5a405c26dbd5234feab5a3871bfde51773660d43"
     },
     {
       "path": "pocket-lucide.js",
@@ -152,8 +152,8 @@
     },
     {
       "path": "pocket-style.css",
-      "bytes": 39458,
-      "sha256": "af453355bc247c5d72fc463f50562e6ba45847b4afd7ed4b8cfc8b4d5753caee"
+      "bytes": 41514,
+      "sha256": "d7d5608d8e63241ddff62ca0f739c7692bf635a4664696e9e17cd5302e3f5d47"
     },
     {
       "path": "stem-data.json",
@@ -197,8 +197,8 @@
     },
     {
       "path": "pocket-linguistics.js",
-      "bytes": 8018,
-      "sha256": "0168f03c1d476af50e5a77c03995bbb5f04485a6967c5a2caf5d2c0e282696c4"
+      "bytes": 10887,
+      "sha256": "f3ce0329822f1a0e0db38d9de70538ac866a5ce9f4b1416db08cf7a1c6a802ce"
     },
     {
       "path": "pocket-soup.js",

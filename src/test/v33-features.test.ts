@@ -255,3 +255,90 @@ describe('Cloudflare Qwen Worker v3.4 security & W/L grading',()=>{
   expect(data.advice).toContain('2 words');
  });
 });
+
+describe('v3.5 Unified Add Words Panel (Approach B + Smart Filtering + Official Linking)',()=>{
+ it('filters out basic grammar words and Arabic/Chinese numbers while linking existing official HSK/STEM cards',async()=>{
+  const {dom,w,doc,saved,click}=await bootFull({
+   groups:[{id:'g-chem',name:'Chemistry'},{id:'g-daily',name:'Everyday'}]
+  });
+  const ling=(w as any).HanziPocketLinguistics;
+  expect(ling.isBasicOrNumber('20')).toBe(true);
+  expect(ling.isBasicOrNumber('三个')).toBe(true);
+  expect(ling.isBasicOrNumber('二十五')).toBe(true);
+  expect(ling.isBasicOrNumber('我')).toBe(true);
+  expect(ling.isBasicOrNumber('的')).toBe(true);
+  expect(ling.isBasicOrNumber('实验')).toBe(false);
+
+  // Open unified Add to My Pocket panel from My Pocket
+  click('nav-pocket');
+  click('new-word');
+  const form=doc.querySelector('form[data-form="word"]') as HTMLFormElement;
+  expect(form).not.toBeNull();
+  // Initially single-word mode (preserves classic single-word form fields)
+  expect(form.querySelector('input[name="pinyin"]')).not.toBeNull();
+
+  // Paste a sentence with numbers (三个, 20), grammar particles (我们, 在, 的, 了), STEM words (实验, 密度), and HSK words (天气, 咖啡)
+  const ta=form.querySelector('textarea[name="hanzi"]') as HTMLTextAreaElement;
+  ta.value='我们在实验室做了三个实验，测了20次密度，然后去喝咖啡。';
+  ta.dispatchEvent(new w.Event('input',{bubbles:true}));
+
+  // Wait for bulk extraction to render checklist
+  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-list')).not.toBeNull());
+  const rowsText=doc.querySelector('.hp-bulk-list')?.textContent??'';
+  expect(rowsText).toContain('实验');
+  expect(rowsText).toContain('密度');
+  expect(rowsText).toContain('咖啡');
+  // Numbers & basic particles hidden by default behind filter toggle
+  expect(doc.querySelector('[data-action="bulk-toggle-filtered"]')?.textContent).toContain('basic');
+  expect(rowsText).not.toContain('20');
+  expect(rowsText).not.toContain('我们');
+
+  // Batch 1 (Approach B): Clear selection, pick 实验 + 密度 -> save to Chemistry
+  click('bulk-select-none');
+  const findRowByHanzi=(hz:string)=>[...doc.querySelectorAll('.hp-bulk-row')].find(el=>el.querySelector('.hp-bulk-zh')?.textContent===hz) as HTMLButtonElement;
+  findRowByHanzi('实验').click();
+  findRowByHanzi('密度').click();
+  const chemBox=doc.querySelector('form[data-form="word"] input[name="groups"][value="g-chem"]') as HTMLInputElement;
+  chemBox.checked=true;
+  chemBox.dispatchEvent(new w.Event('change',{bubbles:true}));
+  doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await vi.waitFor(()=>expect(doc.querySelector('[data-demo-app]')?.getAttribute('aria-busy')).toBeNull());
+  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-badge.is-saved')?.textContent).toContain('Chemistry'));
+
+  // Modal MUST stay open (Approach B!) with sentence intact and checkboxes cleared
+  expect(doc.querySelector('dialog[open]')).not.toBeNull();
+  expect((doc.querySelector('form[data-form="word"] textarea[name="hanzi"]') as HTMLTextAreaElement).value).toContain('密度');
+  expect(doc.querySelectorAll('.hp-bulk-row.is-checked').length).toBe(0);
+
+  // Batch 2 (Approach B): Pick 咖啡 -> save to Everyday + also save sentence to Sentence Pocket
+  findRowByHanzi('咖啡').click();
+  const dailyBox=doc.querySelector('form[data-form="word"] input[name="groups"][value="g-daily"]') as HTMLInputElement;
+  dailyBox.checked=true;
+  dailyBox.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const sentCheck=doc.querySelector('[data-bulk-also-sent]') as HTMLInputElement;
+  sentCheck.checked=true;
+  sentCheck.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const sentEnInput=doc.querySelector('input[name="sentenceEn"]') as HTMLInputElement;
+  sentEnInput.value='We ran three experiments in the lab, measured density 20 times, then got coffee.';
+  sentEnInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+  doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await vi.waitFor(()=>expect(doc.querySelector('[data-demo-app]')?.getAttribute('aria-busy')).toBeNull());
+  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-sent-box')?.textContent).toContain('Sentence saved'));
+
+  const finalState=saved.at(-1)?.state;
+  expect(finalState.sentences.some((s:any)=>s.zh.includes('20次密度'))).toBe(true);
+  // Linked existing official cards — zero duplicate custom words created for 实验, 密度, 咖啡
+  expect(finalState.customWords.some((cw:any)=>['实验','密度','咖啡'].includes(cw.h))).toBe(false);
+  // Distinct memberships per collection
+  const chemMembers=Object.entries(finalState.memberships).filter(([,g]:any)=>g.includes('g-chem')).map(([id])=>id);
+  const dailyMembers=Object.entries(finalState.memberships).filter(([,g]:any)=>g.includes('g-daily')).map(([id])=>id);
+  expect(chemMembers.length).toBeGreaterThanOrEqual(2);
+  expect(dailyMembers.length).toBeGreaterThanOrEqual(1);
+  expect(chemMembers.some(id=>dailyMembers.includes(id))).toBe(false);
+
+  // Tap Done closes the modal cleanly
+  click('close-modal');
+  expect(doc.querySelector('dialog[open]')).toBeNull();
+  dom.window.close();
+ });
+});

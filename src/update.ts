@@ -12,16 +12,21 @@ export async function activateWaitingUpdate(registration:ServiceWorkerRegistrati
   });
 }
 
+function hasInstalledWaitingWorker(registration:ServiceWorkerRegistration|undefined):boolean{
+  return Boolean(registration?.waiting&&registration.waiting.state==='installed');
+}
+
 // Check once at startup, then when returning to the app or reconnecting.
-// Offline failures leave the installed app available.
+// Only surfaces an update prompt when a genuinely new service worker is waiting in 'installed' state.
 export function watchForUpdates(registration:ServiceWorkerRegistration,onWaiting:()=>void){
   let lastCheck=-Infinity,inFlight=false,stopped=false;
+  const notifyIfWaiting=()=>{if(!stopped&&hasInstalledWaitingWorker(registration))onWaiting();};
   const check=async()=>{
     if(stopped||document.visibilityState==='hidden'||!navigator.onLine)return;
-    if(registration.waiting)onWaiting();
+    notifyIfWaiting();
     if(inFlight||Date.now()-lastCheck<60_000)return;
     inFlight=true;lastCheck=Date.now();
-    try{await registration.update();if(!stopped&&registration.waiting)onWaiting();}catch{/* Recheck on the next foreground or connection event. */}
+    try{await registration.update();notifyIfWaiting();}catch{/* Recheck on the next foreground or connection event. */}
     finally{inFlight=false;}
   };
   const changed=()=>{void check();};

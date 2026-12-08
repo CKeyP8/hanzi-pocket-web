@@ -213,6 +213,70 @@
   return tokens.map(t=>t.plain?t.h:(t.p||t.h)).join(' ').replace(/\s+([，。！？、；：,.!?;:])/g,'$1').trim();
  }
 
+ // Common grammar particles, pronouns, and numerals filtered out by default during bulk text import
+ const BASIC_STOPWORDS=new Set([
+  '的','地','得','了','着','过','吗','呢','吧','啊','呀','哦','嘛',
+  '我','你','您','他','她','它','我们','你们','他们','她们','它们',
+  '这','那','这个','那个','这些','那些','这里','那里','哪','什么','谁',
+  '是','在','有','没有','不','没','很','也','都','和','跟','与','就','才',
+  '把','被','给','从','到','对','让','还','再','又','太','真','最','更',
+  '个','些','里','上','下','中','前','后','来','去','要','会','能','可以',
+  '但是','可是','因为','所以','如果','然后','而且','或者','今天','明天','昨天'
+ ]);
+ const NUM_PATTERN=/^[零〇一二两三四五六七八九十百千万亿第0-9０-９.%°℃]+(?:个|名|位|次|年|月|日|号|点|分|秒|倍|种|本|张|条|只|件|杯|瓶|克|米|度)?$/;
+
+ function isNumberToken(text){
+  const t=String(text??'').trim();
+  if(!t)return false;
+  return /^[0-9０-９.%°℃]+$/.test(t)||NUM_PATTERN.test(t);
+ }
+ function isBasicOrNumber(text){
+  const t=String(text??'').trim();
+  if(!t)return true;
+  return BASIC_STOPWORDS.has(t)||isNumberToken(t);
+ }
+
+ // Extracts deduplicated vocabulary candidates from a pasted sentence, paragraph, or word list.
+ // Links directly to existing official HSK/STEM cards when found in `byHanzi`.
+ async function extractImportCandidates(text,byHanzi,lookupFn){
+  const raw=String(text??'').normalize('NFKC').trim();
+  if(!raw)return [];
+  const tokens=await segmentSentence(raw,byHanzi,lookupFn);
+  const results=[],seen=new Set();
+
+  for(const tok of tokens){
+   const h=String(tok.h??'').trim();
+   if(!h)continue;
+   if(tok.plain){
+    // Surface numeric chunks (e.g., 20, 35°C) as filtered number tokens so user knows they were skipped
+    const nums=h.match(/[0-9０-９]+(?:[.,][0-9０-９]+)?[%°℃]?/g)||[];
+    for(const n of nums){
+     if(seen.has(n))continue;
+     seen.add(n);
+     results.push({h:n,p:n,m:'number',wordId:null,badge:'Number',isNumber:true,filtered:true});
+    }
+    continue;
+   }
+   if(seen.has(h)||!/\p{Script=Han}/u.test(h))continue;
+   seen.add(h);
+   const existing=byHanzi?.get(h)||null;
+   const isNum=isNumberToken(h);
+   const filtered=isBasicOrNumber(h);
+   const badge=isNum?'Number':existing?(existing.source==='hsk'?'HSK '+existing.level:existing.track==='foundation'?'CSCA':existing.source==='stem'?'STEM':'Personal'):'New';
+   results.push({
+    h,
+    p:existing?.p||tok.p||'',
+    m:existing?shortEnglish(existing.m):(tok.m?shortEnglish(tok.m):''),
+    fullMeaning:existing?cleanMeaning(existing.m):(tok.m||''),
+    wordId:existing?.id||null,
+    badge,
+    isNumber:isNum,
+    filtered
+   });
+  }
+  return results;
+ }
+
  scope.HanziPocketLinguistics=Object.freeze({
   toneMarks,
   parseCLFromMeaning,
@@ -222,6 +286,9 @@
   syncMeasureWords,
   resolveMeasureWords,
   segmentSentence,
-  autoPinyin
+  autoPinyin,
+  isNumberToken,
+  isBasicOrNumber,
+  extractImportCandidates
  });
 })(typeof window==='undefined'?globalThis:window);

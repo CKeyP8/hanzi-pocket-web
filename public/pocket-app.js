@@ -29,6 +29,8 @@
  let curSentence=null,sentenceRevealed=false,sentenceTokens=[],selectedTokenIdx=null,sentenceView='practice',sentenceIndex=0,translating=false;
  let curSoup=null,soupRoundIdx=0,soupDraft='',soupPeeked=new Set(),soupShowEx=false,soupChecking=false,soupResult=null;
  let curBoard=null,matchLocked=false,matchTimer=null;
+ // Unified Add Words (Single + Approach B Bulk Batch) state
+ let addInputText='',bulkCandidates=[],bulkSelected=new Set(),bulkGroups=[],bulkShowFiltered=false,bulkSavedMap={},bulkAlsoSentence=false,bulkSentenceEn='',bulkSentenceSaved=false,bulkSeq=0,bulkLoading=false,returnToAddAfterGroup=false;
 
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const icon=name=>`<i data-lucide="${name}" aria-hidden="true"></i>`;
@@ -615,12 +617,128 @@
  function checkboxes(ids=[]){return state.groups.length?state.groups.map(g=>`<label class="hp-check"><input type="checkbox" name="groups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">Create a collection to organise your words.</p>';}
  function sgroupCheckboxes(ids=[]){return state.sentenceGroups.length?state.sentenceGroups.map(g=>`<label class="hp-check"><input type="checkbox" name="sgroups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">No sentence collections yet.</p>';}
 
+ // --- UNIFIED ADD WORDS (SINGLE WORD + APPROACH B BULK BATCH) ---
+ function resetAddPanel(){
+  addInputText='';bulkCandidates=[];bulkSelected=new Set();bulkGroups=state.activeGroup?[state.activeGroup]:[];
+  bulkShowFiltered=false;bulkSavedMap={};bulkAlsoSentence=false;bulkSentenceEn='';bulkSentenceSaved=false;
+  bulkSeq++;bulkLoading=false;returnToAddAfterGroup=false;
+ }
+ function isMultiInput(text){
+  const t=String(text??'').trim();
+  if(!t)return false;
+  if(byHanzi.has(t))return false;
+  if(/[\s,，、。！？；：.!?;:\n\r]/.test(t))return true;
+  const hanCount=[...t].filter(c=>/\p{Script=Han}/u.test(c)).length;
+  return hanCount>4;
+ }
+ function looksLikeSentence(text){
+  const t=String(text??'').trim();
+  if(!isMultiInput(t))return false;
+  const hanCount=[...t].filter(c=>/\p{Script=Han}/u.test(c)).length;
+  if(hanCount<5)return false;
+  const isWordList=/^[\p{Script=Han}\s,，、;；]+$/u.test(t)&&/[\s,，、;；]/.test(t)&&!/[。！？.!?]/.test(t);
+  return !isWordList;
+ }
+ function matchHintHtml(raw){
+  const t=String(raw??'').trim(),m=t?byHanzi.get(t):null;
+  if(!m)return '';
+  return `<div class="hp-match-hint">Matches existing ${esc(sourceName(m))} card (${esc(m.p)}) — saving links this card without duplicating.</div>`;
+ }
+ function renderAddBody(){
+  if(!isMultiInput(addInputText)){
+   const matched=addInputText.trim()?byHanzi.get(addInputText.trim()):null;
+   return `<div data-match-hint>${matchHintHtml(addInputText)}</div>
+    ${config.lookup?btn('Find in offline dictionary','dictionary-lookup','hp-text')+'<div data-dictionary-results></div>':''}
+    <label class="hp-field">Pinyin<input name="pinyin" required maxlength="300" value="${esc(matched?.p??'')}"></label>
+    <label class="hp-field">Meaning<textarea name="meaning" required maxlength="2000" rows="3">${esc(matched?cleanM(matched.m):'')}</textarea></label>
+    <fieldset><legend>Collections</legend>${checkboxes(bulkGroups)}</fieldset>
+    ${btn(icon('plus')+'New collection','new-group','hp-text')}
+    <p data-form-error role="alert"></p>
+    <button type="submit" class="hp-primary">Save word</button>`;
+  }
+  const visible=bulkShowFiltered?bulkCandidates:bulkCandidates.filter(c=>!c.filtered);
+  const hidden=bulkCandidates.filter(c=>c.filtered);
+  const selCount=[...bulkSelected].filter(h=>bulkCandidates.some(c=>c.h===h)).length;
+  const showSentOpt=looksLikeSentence(addInputText);
+  const wantSent=showSentOpt&&bulkAlsoSentence&&!bulkSentenceSaved;
+  const canSubmit=selCount>0||wantSent;
+  const submitLabel=selCount>0&&wantSent?`Add ${selCount} ${selCount===1?'word':'words'} + sentence`
+   :selCount>0?`Add ${selCount} ${selCount===1?'word':'words'}`
+   :wantSent?'Save sentence only'
+   :'Select words to add';
+  const rowsHtml=visible.map(c=>{
+   const idx=bulkCandidates.indexOf(c),checked=bulkSelected.has(c.h);
+   const savedCols=bulkSavedMap[c.h],already=Boolean(c.wordId&&state.saved.includes(c.wordId));
+   const badgeHtml=savedCols?.length?`<span class="hp-bulk-badge is-saved">✓ ${esc(savedCols.join(', '))}</span>`
+    :already?'<span class="hp-bulk-badge is-saved">In Pocket</span>'
+    :`<span class="hp-bulk-badge">${esc(c.badge)}</span>`;
+   return `<button type="button" class="hp-bulk-row ${checked?'is-checked':''}" data-action="bulk-toggle-${idx}" aria-pressed="${checked}">
+    <span class="hp-bulk-box" aria-hidden="true">${checked?'✓':''}</span>
+    <span class="hp-bulk-info">
+     <span class="hp-bulk-head"><span class="hp-bulk-zh" lang="zh-Hans">${esc(c.h)}</span>${c.p?`<span class="hp-bulk-py">${esc(c.p)}</span>`:''}</span>
+     ${c.m?`<span class="hp-bulk-m">${esc(c.m)}</span>`:''}
+    </span>
+    ${badgeHtml}
+   </button>`;
+  }).join('');
+  return `<div class="hp-row" style="margin:2px 0 6px">
+    <span class="hp-eyebrow">Words found (${selCount} selected)</span>
+    <div style="display:flex;gap:10px">${btn('All new','bulk-select-all','hp-text','style="min-height:30px"')}${btn('None','bulk-select-none','hp-text','style="min-height:30px"')}</div>
+   </div>
+   ${bulkLoading&&!bulkCandidates.length?'<p class="hp-small" role="status">Finding Chinese words…</p>':''}
+   ${!bulkLoading&&!bulkCandidates.length?'<p class="hp-small">No Chinese words detected yet. Paste Chinese text or a word list above.</p>':''}
+   ${hidden.length?`<button type="button" class="hp-bulk-filter-btn" data-action="bulk-toggle-filtered"><span>${bulkShowFiltered?'Hide':'Show'} ${hidden.length} basic ${hidden.length===1?'word / number':'words & numbers'} (${esc(hidden.slice(0,5).map(c=>c.h).join(' · '))}${hidden.length>5?'…':''})</span><strong>${bulkShowFiltered?'Hide':'Show'}</strong></button>`:''}
+   ${visible.length?`<div class="hp-bulk-list">${rowsHtml}</div>`:''}
+   <fieldset><legend>Save selected words to collection</legend>${checkboxes(bulkGroups)}</fieldset>
+   ${btn(icon('plus')+'New collection','new-group','hp-text')}
+   ${showSentOpt?`<div class="hp-bulk-sent-box">
+    ${bulkSentenceSaved?'<p class="hp-small" style="color:var(--hp-green);font-weight:600">✓ Sentence saved to your Sentence Pocket</p>'
+    :`<label class="hp-check" style="min-height:32px"><input type="checkbox" data-bulk-also-sent ${bulkAlsoSentence?'checked':''}><span>Also save this sentence to Sentence Pocket</span></label>
+      ${bulkAlsoSentence?`<div style="margin-top:8px"><label class="hp-field" style="margin-bottom:8px">English meaning (optional)<input name="sentenceEn" maxlength="240" value="${esc(bulkSentenceEn)}" placeholder="Type English or tap Translate online"></label>${isOnline()&&activeAiUrl()?btn(translating?'Translating…':'Translate online','bulk-translate-sent','hp-secondary',translating?'disabled':''):'<p class="hp-small">Offline — enter English manually if you like.</p>'}</div>`:''}`}
+   </div>`:''}
+   <p data-form-error role="alert"></p>
+   <div style="display:flex;gap:8px;margin-top:6px">
+    <button type="submit" class="hp-primary" style="flex:1" ${canSubmit?'':'disabled'}>${submitLabel}</button>
+    ${btn('Done','close-modal','hp-secondary','style="width:auto;min-width:86px"')}
+   </div>
+   ${Object.keys(bulkSavedMap).length?'<p class="hp-small" style="margin-top:8px;text-align:center">Sentence stays open so you can add more words to another collection. Tap Done when finished.</p>':''}`;
+ }
+ function refreshAddBody(){
+  const body=app.querySelector('[data-add-body]');if(!body)return;
+  body.innerHTML=renderAddBody();
+  window.lucide?.createIcons({attrs:{width:18,height:18}});
+ }
+ async function analyzeBulkInput(rawText){
+  const seq=++bulkSeq,wasMulti=isMultiInput(addInputText);
+  addInputText=String(rawText??'');
+  const nowMulti=isMultiInput(addInputText);
+  if(!nowMulti){
+   bulkCandidates=[];bulkSelected.clear();bulkLoading=false;
+   if(wasMulti){refreshAddBody();return;}
+   const hint=app.querySelector('[data-match-hint]');if(hint)hint.innerHTML=matchHintHtml(addInputText);
+   const matched=addInputText.trim()?byHanzi.get(addInputText.trim()):null;
+   const form=app.querySelector('form[data-form="word"]');
+   if(matched&&form){
+    if(form.elements.pinyin&&!form.elements.pinyin.value.trim())form.elements.pinyin.value=matched.p;
+    if(form.elements.meaning&&!form.elements.meaning.value.trim())form.elements.meaning.value=cleanM(matched.m);
+   }
+   return;
+  }
+  if(!wasMulti){bulkSavedMap={};bulkSentenceSaved=false;}
+  bulkLoading=true;refreshAddBody();
+  const candidates=ling?await ling.extractImportCandidates(addInputText,byHanzi,config.lookup):[];
+  if(seq!==bulkSeq||modal!=='new-word')return;
+  bulkCandidates=candidates;bulkLoading=false;
+  bulkSelected=new Set(candidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+  refreshAddBody();
+ }
+
  function dialog(){
   if(!modal)return '';let title='',content='';
   if(modal==='settings'){
    // Clean Settings — no technical Cloudflare Worker URL clutter!
    title='Settings';
-   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.4.0')} · Refined Editorial</p>
+   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.0')} · Refined Editorial</p>
     <h3 style="margin:18px 0 8px">Appearance</h3>
     <div class="hp-switch" style="margin:6px 0 14px">${[['light','Light'],['dark','Dark'],['system','System']].map(([t,lbl])=>btn(lbl,'set-theme-'+t,'',`aria-pressed="${state.theme===t}"`)).join('')}</div>
     <h3 style="margin:20px 0 8px">Offline &amp; updates</h3>
@@ -652,7 +770,15 @@
   }else if(modal==='new-group'||modal==='edit-group'){
    const g=state.groups.find(g=>g.id===editingGroup);title=g?'Edit collection':'Create collection';content=`<form data-form="group"><label class="hp-field">Collection name<input name="name" required maxlength="80" value="${esc(g?.name??'')}" placeholder="e.g. Physics class"></label><p data-form-error role="alert"></p><button type="submit" class="hp-primary">${g?'Save name':'Create collection'}</button>${g?btn('Delete collection','delete-group','hp-text hp-danger'):''}</form>`;
   }else if(modal==='new-word'){
-   const edit=byId.get(editingWord);title=edit?'Edit word':'Add your own word';content=`<form data-form="word"><label class="hp-field">Chinese characters<input name="hanzi" lang="zh-Hans" required maxlength="100" value="${esc(edit?.h??'')}">${config.lookup?btn('Find in offline dictionary','dictionary-lookup','hp-text')+'<div data-dictionary-results></div>':''}</label><label class="hp-field">Pinyin<input name="pinyin" required maxlength="300" value="${esc(edit?.p??'')}"></label><label class="hp-field">Meaning<textarea name="meaning" required maxlength="2000" rows="3">${esc(edit?.m??'')}</textarea></label><fieldset><legend>Collections</legend>${checkboxes(edit?(state.memberships[edit.id]??[]):state.activeGroup?[state.activeGroup]:[])}</fieldset><p data-form-error role="alert"></p><button type="submit" class="hp-primary">Save word</button></form>`;
+   const edit=byId.get(editingWord);title=edit?'Edit word':'Add to My Pocket';
+   if(edit){
+    content=`<form data-form="word"><label class="hp-field">Chinese characters<input name="hanzi" lang="zh-Hans" required maxlength="100" value="${esc(edit.h)}">${config.lookup?btn('Find in offline dictionary','dictionary-lookup','hp-text')+'<div data-dictionary-results></div>':''}</label><label class="hp-field">Pinyin<input name="pinyin" required maxlength="300" value="${esc(edit.p)}"></label><label class="hp-field">Meaning<textarea name="meaning" required maxlength="2000" rows="3">${esc(edit.m)}</textarea></label><fieldset><legend>Collections</legend>${checkboxes(state.memberships[edit.id]??[])}</fieldset><p data-form-error role="alert"></p><button type="submit" class="hp-primary">Save word</button></form>`;
+   }else{
+    content=`<form data-form="word">
+     <label class="hp-field">Chinese word, word list, or sentence<textarea name="hanzi" lang="zh-Hans" rows="2" maxlength="600" placeholder="Type 1 word (e.g. 烧杯) or paste a sentence / copied photo text…">${esc(addInputText)}</textarea></label>
+     <div data-add-body>${renderAddBody()}</div>
+    </form>`;
+   }
   }else if(modal==='sentence-decks'){
    title='Choose Sentence Deck';
    content=`<div class="hp-row" style="margin-bottom:8px"><span class="hp-eyebrow">Your Sentence Pocket</span>${btn(icon('plus')+'New collection','new-sgroup','hp-text','style="min-height:32px"')}</div>
@@ -782,9 +908,20 @@
  app.addEventListener('input',e=>{
   if(e.target.matches('.hp-search input')){query=e.target.value;limit=60;app.querySelector('[data-gallery]').innerHTML=galleryContent();window.lucide?.createIcons({attrs:{width:18,height:18}});}
   else if(e.target.matches('[data-soup-input]')){soupDraft=e.target.value;}
+  else if(e.target.matches('form[data-form="word"] [name="hanzi"]')&&!editingWord){void analyzeBulkInput(e.target.value);}
+  else if(e.target.matches('form[data-form="word"] [name="sentenceEn"]')){bulkSentenceEn=e.target.value;}
  });
- app.addEventListener('change',event=>{if(!event.target.matches('[data-stem-level]'))return;const level=event.target.value;if(!['all',...stages.map(s=>s[0])].includes(level))return;practiceRequest++;preparing=false;state.stemLevel=level;state.history=[];resetView();finish();});
- app.addEventListener('cancel',e=>{e.preventDefault();if(saving||updating)return;modal=null;render();},true);
+ app.addEventListener('change',event=>{
+  const t=event.target;
+  if(t.matches('[data-bulk-also-sent]')){bulkAlsoSentence=t.checked;refreshAddBody();return;}
+  if(t.matches('form[data-form="word"] [name="groups"]')&&!editingWord){
+   const form=t.closest('form');if(form)bulkGroups=selectedGroups(form);return;
+  }
+  if(!t.matches('[data-stem-level]'))return;
+  const level=t.value;if(!['all',...stages.map(s=>s[0])].includes(level))return;
+  practiceRequest++;preparing=false;state.stemLevel=level;state.history=[];resetView();finish();
+ });
+ app.addEventListener('cancel',e=>{e.preventDefault();if(saving||updating)return;if(modal==='new-group'&&returnToAddAfterGroup){modal='new-word';returnToAddAfterGroup=false;}else{modal=null;returnToAddAfterGroup=false;}render();},true);
 
  app.addEventListener('click',async event=>{
   if(saving||updating)return;
@@ -936,6 +1073,35 @@
    await commit(next,()=>{message='Saved to your Sentence Pocket!';});return;
   }
 
+  // Unified Add Words (Approach B) Actions
+  if(a.startsWith('bulk-toggle-')){
+   if(a==='bulk-toggle-filtered'){bulkShowFiltered=!bulkShowFiltered;refreshAddBody();return;}
+   const idx=Number(a.slice(12)),cand=bulkCandidates[idx];
+   if(cand){bulkSelected.has(cand.h)?bulkSelected.delete(cand.h):bulkSelected.add(cand.h);refreshAddBody();}
+   return;
+  }
+  if(a==='bulk-select-all'){
+   const pool=bulkShowFiltered?bulkCandidates:bulkCandidates.filter(c=>!c.filtered);
+   bulkSelected=new Set(pool.filter(c=>!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+   if(!bulkSelected.size)bulkSelected=new Set(pool.map(c=>c.h));
+   refreshAddBody();return;
+  }
+  if(a==='bulk-select-none'){bulkSelected.clear();refreshAddBody();return;}
+  if(a==='bulk-translate-sent'){
+   const zhText=addInputText.trim();if(!zhText)return;
+   translating=true;refreshAddBody();
+   try{
+    const res=await callWorker('/translate',{text:zhText,direction:'zh-to-en'});
+    translating=false;
+    if(res.english)bulkSentenceEn=res.english;
+    refreshAddBody();
+   }catch(error){
+    translating=false;refreshAddBody();
+    const box=app.querySelector('form[data-form="word"] [data-form-error]');if(box)box.textContent=error.message;
+   }
+   return;
+  }
+
   // Existing Core Actions
   if(a==='settings'){drawerOpen=false;modal='settings';render();return;}
   if(a==='install-update'){if(!config.update)return;updating=true;render();try{await config.update();}catch(error){updating=false;message=error.message;render();}return;}
@@ -967,9 +1133,9 @@
   else if(a.startsWith('group-'))openGroup(a.slice(6));
   else if(a.startsWith('edit-group-')){editingGroup=a.slice(11);modal='edit-group';pendingIds=[];detailId=null;}
   else if(a.startsWith('add-group-words-')){const id=a.slice(16);openGroup('all');state.activeGroup=null;selecting=true;editingGroup=id;message='Select words, then add them to your collection.';}
-  else if(a==='new-group'){editingGroup=null;if(modal==='detail')pendingIds=[sourceWord(byId.get(detailId)).id];else if(modal!=='organize'){pendingIds=[];detailId=null;}modal='new-group';}
-  else if(a==='new-word'){editingWord=null;modal='new-word';detailId=null;pendingIds=[];}
-  else if(a==='close-modal'){modal=null;pendingIds=[];}
+  else if(a==='new-group'){editingGroup=null;returnToAddAfterGroup=modal==='new-word'&&!editingWord;if(modal==='detail')pendingIds=[sourceWord(byId.get(detailId)).id];else if(modal!=='organize'){pendingIds=[];detailId=null;}modal='new-group';}
+  else if(a==='new-word'){editingWord=null;resetAddPanel();modal='new-word';detailId=null;pendingIds=[];}
+  else if(a==='close-modal'){if(modal==='new-group'&&returnToAddAfterGroup){modal='new-word';returnToAddAfterGroup=false;}else{modal=null;pendingIds=[];returnToAddAfterGroup=false;}}
   else if(a==='try-dictation'){state.deck='stem-beginner';state.mode='dictation';start();return;}
   else if(a==='start'){start();return;}
   else if(a==='start-pocket'||a==='review-pocket'){if(a==='review-pocket'){state.activeGroup=null;state.pocketFilter='all';}state.deck='pocket';start();return;}
@@ -1019,21 +1185,68 @@
     done=()=>{editingSentence=null;modal=null;curSentence=null;sentenceView='practice';sentenceIndex=0;message='Saved to your Sentence Pocket.';};
    }else if(form.dataset.form==='group'){
     const name=String(f.get('name')??'').trim();if(!name||name.length>80)throw new Error('Enter a collection name between 1 and 80 characters.');
+    let createdId=null;
     if(editingGroup){const g=next.groups.find(g=>g.id===editingGroup);if(!g)throw new Error('This collection no longer exists.');g.name=name;}
-    else{const id=crypto.randomUUID();next.groups.push({id,name});for(const wid of pendingIds){ensureSaved(wid,next);next.memberships[wid]=[...new Set([...(next.memberships[wid]??[]),id])];}}
-    done=()=>{modal=detailId?'detail':null;pendingIds=[];selected.clear();selecting=false;message='Collection saved.';};
+    else{createdId=crypto.randomUUID();next.groups.push({id:createdId,name});for(const wid of pendingIds){ensureSaved(wid,next);next.memberships[wid]=[...new Set([...(next.memberships[wid]??[]),createdId])];}}
+    done=()=>{
+     if(returnToAddAfterGroup){
+      if(createdId&&!bulkGroups.includes(createdId))bulkGroups=[...bulkGroups,createdId];
+      modal='new-word';returnToAddAfterGroup=false;message='Collection created and selected.';
+     }else{
+      modal=detailId?'detail':null;pendingIds=[];selected.clear();selecting=false;message='Collection saved.';
+     }
+    };
    }else if(form.dataset.form==='assign'){
     const ids=detailId?[sourceWord(byId.get(detailId)).id]:pendingIds;if(!detailId&&!groupIds.length)throw new Error('Choose at least one collection.');
     for(const id of ids){ensureSaved(id,next);next.memberships[id]=detailId?groupIds:[...new Set([...(next.memberships[id]??[]),...groupIds])];}
     done=()=>{modal=null;pendingIds=[];selected.clear();selecting=false;message='Words saved. Their learning progress is unchanged.';};
    }else if(form.dataset.form==='word'){
-    const h=String(f.get('hanzi')??'').normalize('NFKC').trim().replace(/\s+/g,''),p=String(f.get('pinyin')??'').trim(),m=String(f.get('meaning')??'').trim();
-    if(!h||h.length>100||!/[\p{Script=Han}]/u.test(h)||!p||p.length>300||!m||m.length>2000)throw new Error('Enter Chinese characters, pinyin and a meaning.');
-    let w=editingWord?byId.get(editingWord):words.find(w=>w.h===h&&w.p===p);if(!w)w={id:'personal-'+crypto.randomUUID(),h,p,m,zh:'',en:'',source:'personal'};
-    if(editingWord){const old=byId.get(editingWord);if(!old)throw new Error('This word no longer exists.');if(old.source==='personal')w={...old,h,p,m};else if(old.h!==h||old.p!==p||old.m!==m){w={id:crypto.randomUUID(),h,p,m,source:'personal'};next.saved=next.saved.map(id=>id===old.id?w.id:id);next.memberships[w.id]=next.memberships[old.id]??[];delete next.memberships[old.id];for(const mode of ['normal','dictation']){const prior=next.progress[old.source+':'+mode+':'+old.id];if(prior)next.progress['personal:'+mode+':'+w.id]=structuredClone(prior);}}}
-    if(w.source==='personal'){next.customWords=next.customWords.filter(v=>v.id!==w.id);next.customWords.push(w);}
-    if(!next.saved.includes(w.id))next.saved.push(w.id);next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];
-    done=()=>{const index=words.findIndex(v=>v.id===w.id);if(index<0)words.push(w);else words[index]=w;byId.set(w.id,w);byHanzi.set(w.h,w);editingWord=null;modal=null;message='Word saved to My Pocket.';};
+    const rawHanzi=String(f.get('hanzi')??'').normalize('NFKC').trim();
+    if(!editingWord&&isMultiInput(rawHanzi)){
+     addInputText=rawHanzi;
+     if(!bulkCandidates.length&&ling){
+      bulkCandidates=await ling.extractImportCandidates(rawHanzi,byHanzi,config.lookup);
+      if(!bulkSelected.size)bulkSelected=new Set(bulkCandidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+     }
+     const chosen=bulkCandidates.filter(c=>bulkSelected.has(c.h));
+     const wantSent=looksLikeSentence(rawHanzi)&&bulkAlsoSentence&&!bulkSentenceSaved;
+     if(!chosen.length&&!wantSent)throw new Error('Select at least one word (or check Save sentence) to add.');
+     const colLabels=groupIds.length?groupIds.map(id=>next.groups.find(g=>g.id===id)?.name).filter(Boolean):['My Pocket'];
+     const newWords=[],sentEn=String(f.get('sentenceEn')??bulkSentenceEn).trim();
+     bulkSentenceEn=sentEn;
+     for(const c of chosen){
+      let w=(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
+      if(!w){
+       w={id:'personal-'+crypto.randomUUID(),h:c.h,p:c.p||c.h,m:c.fullMeaning||c.m||'Saved from pasted text',zh:looksLikeSentence(rawHanzi)?rawHanzi:'',en:sentEn,source:'personal'};
+       next.customWords.push(w);newWords.push(w);
+      }
+      if(!next.saved.includes(w.id))next.saved.push(w.id);
+      if(groupIds.length)next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];
+      c.wordId=w.id;
+     }
+     if(wantSent&&!next.sentences.some(s=>s.zh.trim()===rawHanzi)){
+      const py=ling?await ling.autoPinyin(rawHanzi,byHanzi,config.lookup):'';
+      next.sentences.unshift({id:'sent-'+crypto.randomUUID(),en:sentEn||'(From pasted text)',zh:rawHanzi,pinyin:py,groupIds:[],createdAt:Date.now()});
+     }
+     done=()=>{
+      for(const w of newWords){words.push(w);byId.set(w.id,w);if(!byHanzi.has(w.h))byHanzi.set(w.h,w);}
+      for(const c of chosen)bulkSavedMap[c.h]=[...new Set([...(bulkSavedMap[c.h]??[]),...colLabels])];
+      bulkSelected.clear();bulkGroups=[];
+      if(wantSent){bulkSentenceSaved=true;bulkAlsoSentence=false;}
+      modal='new-word';
+      message=chosen.length&&wantSent?`Added ${chosen.length} ${chosen.length===1?'word':'words'} to ${colLabels.join(', ')} + saved sentence.`
+       :chosen.length?`Added ${chosen.length} ${chosen.length===1?'word':'words'} to ${colLabels.join(', ')}.`
+       :'Sentence saved to your Sentence Pocket.';
+     };
+    }else{
+     const h=rawHanzi.replace(/\s+/g,''),p=String(f.get('pinyin')??'').trim(),m=String(f.get('meaning')??'').trim();
+     if(!h||h.length>100||!/[\p{Script=Han}]/u.test(h)||!p||p.length>300||!m||m.length>2000)throw new Error('Enter Chinese characters, pinyin and a meaning.');
+     let w=editingWord?byId.get(editingWord):words.find(v=>v.h===h&&(v.p===p||cleanM(v.m)===cleanM(m)));if(!w)w={id:'personal-'+crypto.randomUUID(),h,p,m,zh:'',en:'',source:'personal'};
+     if(editingWord){const old=byId.get(editingWord);if(!old)throw new Error('This word no longer exists.');if(old.source==='personal')w={...old,h,p,m};else if(old.h!==h||old.p!==p||old.m!==m){w={id:crypto.randomUUID(),h,p,m,source:'personal'};next.saved=next.saved.map(id=>id===old.id?w.id:id);next.memberships[w.id]=next.memberships[old.id]??[];delete next.memberships[old.id];for(const mode of ['normal','dictation']){const prior=next.progress[old.source+':'+mode+':'+old.id];if(prior)next.progress['personal:'+mode+':'+w.id]=structuredClone(prior);}}}
+     if(w.source==='personal'){next.customWords=next.customWords.filter(v=>v.id!==w.id);next.customWords.push(w);}
+     if(!next.saved.includes(w.id))next.saved.push(w.id);next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];
+     done=()=>{const index=words.findIndex(v=>v.id===w.id);if(index<0)words.push(w);else words[index]=w;byId.set(w.id,w);byHanzi.set(w.h,w);editingWord=null;modal=null;message='Word saved to My Pocket.';};
+    }
    }
    if(done)await commit(next,done);
   }catch(e){form.querySelector('[data-form-error]').textContent=e.message;}

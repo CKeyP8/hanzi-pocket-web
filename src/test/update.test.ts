@@ -39,6 +39,17 @@ describe('Checking for updates when opening or returning to the app',()=>{
  it('recognises an already downloaded waiting update on entry',async()=>{
   vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');vi.spyOn(navigator,'onLine','get').mockReturnValue(true);const onWaiting=vi.fn();stop=watchForUpdates({waiting:{state:'installed'},update:async()=>{}} as unknown as ServiceWorkerRegistration,onWaiting);expect(onWaiting).toHaveBeenCalled();
  });
+ it('does not prompt for non-installed or redundant waiting workers',async()=>{
+  vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');vi.spyOn(navigator,'onLine','get').mockReturnValue(true);
+  const onWaiting=vi.fn();
+  stop=watchForUpdates({waiting:{state:'redundant'},update:async()=>{}} as unknown as ServiceWorkerRegistration,onWaiting);
+  await Promise.resolve();
+  expect(onWaiting).not.toHaveBeenCalled();
+  stop();
+  stop=watchForUpdates({waiting:{state:'activating'},update:async()=>{}} as unknown as ServiceWorkerRegistration,onWaiting);
+  await Promise.resolve();
+  expect(onWaiting).not.toHaveBeenCalled();
+ });
  it('stays usable offline and retries on reconnect without surfacing a check failure',async()=>{
   vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');let online=false;vi.spyOn(navigator,'onLine','get').mockImplementation(()=>online);const update=vi.fn(async()=>{throw new Error('Offline');});stop=watchForUpdates({waiting:null,update} as unknown as ServiceWorkerRegistration,vi.fn());expect(update).not.toHaveBeenCalled();online=true;window.dispatchEvent(new Event('online'));await Promise.resolve();expect(update).toHaveBeenCalledTimes(1);
  });
