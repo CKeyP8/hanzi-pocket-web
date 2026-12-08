@@ -336,13 +336,15 @@ html.hp-study-active,html.hp-study-active body{height:100%;overflow:hidden;overs
 #hp-stem-demo .hp-hsk-row button{padding:10px 4px;border:1px solid var(--hp-line);border-radius:12px;background:var(--hp-paper);color:var(--hp-ink);font-size:12px;font-weight:600}
 #hp-stem-demo .hp-hsk-row button[aria-pressed=true]{background:var(--hp-navy);color:var(--hp-on-navy);border-color:var(--hp-navy)}
 
-/* Unified Add Words & Approach B Bulk Checklist */
+/* Unified Add Words & Approach A Per-Word Collection Tagging */
 #hp-stem-demo .hp-bulk-filter-btn{width:100%;padding:9px 12px;margin:8px 0;border:1px dashed var(--hp-line);border-radius:12px;background:transparent;color:var(--hp-muted);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left}
 #hp-stem-demo .hp-bulk-list{display:flex;flex-direction:column;gap:7px;margin:8px 0 12px}
-#hp-stem-demo .hp-bulk-row{width:100%;text-align:left;padding:10px 12px;border:1px solid var(--hp-line);border-radius:13px;background:transparent;color:var(--hp-ink);display:flex;align-items:center;gap:10px}
-#hp-stem-demo .hp-bulk-row.is-checked{background:var(--hp-paper);border-color:var(--hp-navy)}
+#hp-stem-demo .hp-bulk-card{border:1px solid var(--hp-line);border-radius:13px;background:transparent;overflow:hidden}
+#hp-stem-demo .hp-bulk-card.is-checked{background:var(--hp-paper);border-color:var(--hp-navy)}
+#hp-stem-demo .hp-bulk-top{display:flex;align-items:center;gap:8px;padding:9px 11px}
+#hp-stem-demo .hp-bulk-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left;padding:0;border:0;background:transparent;color:var(--hp-ink)}
 #hp-stem-demo .hp-bulk-box{width:20px;height:20px;border-radius:6px;border:1.5px solid var(--hp-line);display:grid;place-items:center;font-size:11px;font-weight:700;flex:none;color:transparent}
-#hp-stem-demo .hp-bulk-row.is-checked .hp-bulk-box{background:var(--hp-navy);border-color:var(--hp-navy);color:var(--hp-on-navy)}
+#hp-stem-demo .hp-bulk-card.is-checked .hp-bulk-box{background:var(--hp-navy);border-color:var(--hp-navy);color:var(--hp-on-navy)}
 #hp-stem-demo .hp-bulk-info{flex:1;min-width:0}
 #hp-stem-demo .hp-bulk-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
 #hp-stem-demo .hp-bulk-zh{font:19px/1.2 var(--hp-hanzi)}
@@ -350,6 +352,14 @@ html.hp-study-active,html.hp-study-active body{height:100%;overflow:hidden;overs
 #hp-stem-demo .hp-bulk-m{font-size:11px;color:var(--hp-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 #hp-stem-demo .hp-bulk-badge{font-size:10px;font-weight:600;padding:3px 8px;border-radius:999px;background:var(--hp-wash);color:var(--hp-muted);flex:none;max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #hp-stem-demo .hp-bulk-badge.is-saved{background:var(--hp-sage);color:var(--hp-green)}
+#hp-stem-demo .hp-bulk-col-pill{font-size:11px;font-weight:600;padding:5px 9px;border-radius:999px;border:1px solid var(--hp-line);background:var(--hp-wash);color:var(--hp-ink);flex:none;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hp-stem-demo .hp-bulk-col-pill.is-override{background:var(--hp-sage);color:var(--hp-green);border-color:var(--hp-green)}
+#hp-stem-demo .hp-bulk-tray{padding:9px 11px;border-top:1px solid var(--hp-line);background:var(--hp-surface);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#hp-stem-demo .hp-bulk-tray-lbl{font-size:11px;font-weight:600;color:var(--hp-muted);margin-right:2px}
+#hp-stem-demo .hp-bulk-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 6px}
+#hp-stem-demo .hp-bulk-chip{padding:6px 11px;border-radius:999px;border:1px solid var(--hp-line);background:var(--hp-paper);color:var(--hp-ink);font-size:12px;font-weight:500}
+#hp-stem-demo .hp-bulk-chip.is-on{background:var(--hp-navy);border-color:var(--hp-navy);color:var(--hp-on-navy)}
+#hp-stem-demo .hp-bulk-chip.is-jade{background:var(--hp-green);border-color:var(--hp-green);color:#fff}
 #hp-stem-demo .hp-bulk-sent-box{padding:12px 14px;border-radius:14px;background:var(--hp-paper);border:1px solid var(--hp-line);margin:12px 0}
 #hp-stem-demo .hp-match-hint{padding:9px 12px;border-radius:12px;background:var(--hp-sage);color:var(--hp-green);font-size:12px;margin:-4px 0 12px}
 

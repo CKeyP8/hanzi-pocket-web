@@ -256,8 +256,8 @@ describe('Cloudflare Qwen Worker v3.4 security & W/L grading',()=>{
  });
 });
 
-describe('v3.5 Unified Add Words Panel (Approach B + Smart Filtering + Official Linking)',()=>{
- it('filters out basic grammar words and Arabic/Chinese numbers while linking existing official HSK/STEM cards',async()=>{
+describe('v3.5.1 Unified Add Words Panel (Approach A Per-Word Tagging + Smart Filtering + Official Linking)',()=>{
+ it('filters numbers/particles, lets each word pick its own collection, links official HSK/STEM cards, and saves in one tap',async()=>{
   const {dom,w,doc,saved,click}=await bootFull({
    groups:[{id:'g-chem',name:'Chemistry'},{id:'g-daily',name:'Everyday'}]
   });
@@ -277,7 +277,7 @@ describe('v3.5 Unified Add Words Panel (Approach B + Smart Filtering + Official 
   // Initially single-word mode (preserves classic single-word form fields)
   expect(form.querySelector('input[name="pinyin"]')).not.toBeNull();
 
-  // Paste a sentence with numbers (三个, 20), grammar particles (我们, 在, 的, 了), STEM words (实验, 密度), and HSK words (天气, 咖啡)
+  // Paste a sentence with numbers (三个, 20), grammar particles (我们, 在, 的, 了), STEM words (实验, 密度), and HSK words (咖啡)
   const ta=form.querySelector('textarea[name="hanzi"]') as HTMLTextAreaElement;
   ta.value='我们在实验室做了三个实验，测了20次密度，然后去喝咖啡。';
   ta.dispatchEvent(new w.Event('input',{bubbles:true}));
@@ -293,52 +293,49 @@ describe('v3.5 Unified Add Words Panel (Approach B + Smart Filtering + Official 
   expect(rowsText).not.toContain('20');
   expect(rowsText).not.toContain('我们');
 
-  // Batch 1 (Approach B): Clear selection, pick 实验 + 密度 -> save to Chemistry
+  // Approach A: Clear selection, check 实验, 密度, 咖啡
   click('bulk-select-none');
-  const findRowByHanzi=(hz:string)=>[...doc.querySelectorAll('.hp-bulk-row')].find(el=>el.querySelector('.hp-bulk-zh')?.textContent===hz) as HTMLButtonElement;
-  findRowByHanzi('实验').click();
-  findRowByHanzi('密度').click();
-  const chemBox=doc.querySelector('form[data-form="word"] input[name="groups"][value="g-chem"]') as HTMLInputElement;
-  chemBox.checked=true;
-  chemBox.dispatchEvent(new w.Event('change',{bubbles:true}));
-  doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  await vi.waitFor(()=>expect(doc.querySelector('[data-demo-app]')?.getAttribute('aria-busy')).toBeNull());
-  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-badge.is-saved')?.textContent).toContain('Chemistry'));
+  const findCardByHanzi=(hz:string)=>[...doc.querySelectorAll('.hp-bulk-card')].find(el=>el.querySelector('.hp-bulk-zh')?.textContent===hz) as HTMLElement;
+  (findCardByHanzi('实验').querySelector('.hp-bulk-main') as HTMLButtonElement).click();
+  (findCardByHanzi('密度').querySelector('.hp-bulk-main') as HTMLButtonElement).click();
+  (findCardByHanzi('咖啡').querySelector('.hp-bulk-main') as HTMLButtonElement).click();
 
-  // Modal MUST stay open (Approach B!) with sentence intact and checkboxes cleared
-  expect(doc.querySelector('dialog[open]')).not.toBeNull();
-  expect((doc.querySelector('form[data-form="word"] textarea[name="hanzi"]') as HTMLTextAreaElement).value).toContain('密度');
-  expect(doc.querySelectorAll('.hp-bulk-row.is-checked').length).toBe(0);
+  // Set default collection to Chemistry
+  click('bulk-defcol-g-chem');
+  expect(findCardByHanzi('实验').querySelector('.hp-bulk-col-pill')?.textContent).toContain('Chemistry');
 
-  // Batch 2 (Approach B): Pick 咖啡 -> save to Everyday + also save sentence to Sentence Pocket
-  findRowByHanzi('咖啡').click();
-  const dailyBox=doc.querySelector('form[data-form="word"] input[name="groups"][value="g-daily"]') as HTMLInputElement;
-  dailyBox.checked=true;
-  dailyBox.dispatchEvent(new w.Event('change',{bubbles:true}));
+  // Override ONLY 咖啡 -> switch from Chemistry to Everyday inline
+  (findCardByHanzi('咖啡').querySelector('.hp-bulk-col-pill') as HTMLButtonElement).click();
+  const tray=findCardByHanzi('咖啡').querySelector('.hp-bulk-tray') as HTMLElement;
+  expect(tray).not.toBeNull();
+  // Uncheck Chemistry and check Everyday for 咖啡
+  (tray.querySelector('[data-action$=":g-chem"]') as HTMLButtonElement).click();
+  (findCardByHanzi('咖啡').querySelector('.hp-bulk-tray [data-action$=":g-daily"]') as HTMLButtonElement).click();
+  expect(findCardByHanzi('咖啡').querySelector('.hp-bulk-col-pill.is-override')?.textContent).toContain('Everyday');
+
+  // Also save this sentence to Sentence Pocket
   const sentCheck=doc.querySelector('[data-bulk-also-sent]') as HTMLInputElement;
   sentCheck.checked=true;
   sentCheck.dispatchEvent(new w.Event('change',{bubbles:true}));
   const sentEnInput=doc.querySelector('input[name="sentenceEn"]') as HTMLInputElement;
   sentEnInput.value='We ran three experiments in the lab, measured density 20 times, then got coffee.';
   sentEnInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+
+  // Single-tap Save closes modal and saves each word into its own collection!
   doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   await vi.waitFor(()=>expect(doc.querySelector('[data-demo-app]')?.getAttribute('aria-busy')).toBeNull());
-  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-sent-box')?.textContent).toContain('Sentence saved'));
+  await vi.waitFor(()=>expect(doc.querySelector('dialog[open]')).toBeNull());
 
   const finalState=saved.at(-1)?.state;
   expect(finalState.sentences.some((s:any)=>s.zh.includes('20次密度'))).toBe(true);
   // Linked existing official cards — zero duplicate custom words created for 实验, 密度, 咖啡
   expect(finalState.customWords.some((cw:any)=>['实验','密度','咖啡'].includes(cw.h))).toBe(false);
-  // Distinct memberships per collection
+  // Distinct memberships: 实验 + 密度 in Chemistry, 咖啡 ONLY in Everyday
   const chemMembers=Object.entries(finalState.memberships).filter(([,g]:any)=>g.includes('g-chem')).map(([id])=>id);
   const dailyMembers=Object.entries(finalState.memberships).filter(([,g]:any)=>g.includes('g-daily')).map(([id])=>id);
-  expect(chemMembers.length).toBeGreaterThanOrEqual(2);
-  expect(dailyMembers.length).toBeGreaterThanOrEqual(1);
+  expect(chemMembers).toHaveLength(2);
+  expect(dailyMembers).toHaveLength(1);
   expect(chemMembers.some(id=>dailyMembers.includes(id))).toBe(false);
-
-  // Tap Done closes the modal cleanly
-  click('close-modal');
-  expect(doc.querySelector('dialog[open]')).toBeNull();
   dom.window.close();
  });
 });

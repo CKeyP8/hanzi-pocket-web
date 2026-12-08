@@ -13,7 +13,7 @@ async function start(){
  root.innerHTML='<div class="release-boot"><h1>Opening your Pocket…</h1><p>Your saved words and progress stay on this device.</p></div>';
  const catalog=await loadCatalog();
  const store=await openExperience(new ExperienceDB(),async()=>({backup:await exportBackup(db),sessions:await db.sessions.toArray(),hskSessions:await db.hskSessions.toArray()}),catalog);
- const config={production:true,version:'3.5.0',storageKey:'hanzi-pocket-v3',initialPayload:store.initial,offlineReady:false,offlineError:'',needsUpdate:false,reducedMotion:false,
+ const config={production:true,version:'3.5.1',storageKey:'hanzi-pocket-v3',initialPayload:store.initial,offlineReady:false,offlineError:'',needsUpdate:false,reducedMotion:false,
   aiWorkerUrl:(import.meta.env.VITE_AI_WORKER_URL as string|undefined)??'https://hanzi-pocket-ai.colinkeypernick.workers.dev',
   save:(payload:ExperiencePayload)=>store.save(payload),lookup:suggestions,
   async csv(state:Record<string,unknown>){const words=state.customWords as {id:string;h:string;p:string;m:string}[],saved=state.saved as string[],groups=state.groups as {id:string;name:string;createdAt:number;updatedAt:number}[],memberships=state.memberships as Record<string,string[]>;const all=[...words.map(w=>({id:w.id,hanzi:w.h,pinyin:w.p,meaning:w.m,normalized:w.h,createdAt:0,updatedAt:0})),...catalog].filter(w=>saved.includes(w.id));const data=exportCSV(all,groups,Object.entries(memberships).flatMap(([wordId,groupIds])=>groupIds.map(groupId=>({wordId,groupId}))));const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='hanzi-pocket.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},

@@ -29,8 +29,8 @@
  let curSentence=null,sentenceRevealed=false,sentenceTokens=[],selectedTokenIdx=null,sentenceView='practice',sentenceIndex=0,translating=false;
  let curSoup=null,soupRoundIdx=0,soupDraft='',soupPeeked=new Set(),soupShowEx=false,soupChecking=false,soupResult=null;
  let curBoard=null,matchLocked=false,matchTimer=null;
- // Unified Add Words (Single + Approach B Bulk Batch) state
- let addInputText='',bulkCandidates=[],bulkSelected=new Set(),bulkGroups=[],bulkShowFiltered=false,bulkSavedMap={},bulkAlsoSentence=false,bulkSentenceEn='',bulkSentenceSaved=false,bulkSeq=0,bulkLoading=false,returnToAddAfterGroup=false;
+ // Unified Add Words (Single + Approach A Per-Word Collection Tagging) state
+ let addInputText='',bulkCandidates=[],bulkSelected=new Set(),bulkGroups=[],bulkOverrides={},bulkExpanded=null,bulkShowFiltered=false,bulkAlsoSentence=false,bulkSentenceEn='',bulkSeq=0,bulkLoading=false,returnToAddAfterGroup=false;
 
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const icon=name=>`<i data-lucide="${name}" aria-hidden="true"></i>`;
@@ -617,10 +617,10 @@
  function checkboxes(ids=[]){return state.groups.length?state.groups.map(g=>`<label class="hp-check"><input type="checkbox" name="groups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">Create a collection to organise your words.</p>';}
  function sgroupCheckboxes(ids=[]){return state.sentenceGroups.length?state.sentenceGroups.map(g=>`<label class="hp-check"><input type="checkbox" name="sgroups" value="${esc(g.id)}" ${ids.includes(g.id)?'checked':''}><span>${esc(g.name)}</span></label>`).join(''):'<p class="hp-small">No sentence collections yet.</p>';}
 
- // --- UNIFIED ADD WORDS (SINGLE WORD + APPROACH B BULK BATCH) ---
+ // --- UNIFIED ADD WORDS (SINGLE WORD + APPROACH A PER-WORD COLLECTION TAGGING) ---
  function resetAddPanel(){
   addInputText='';bulkCandidates=[];bulkSelected=new Set();bulkGroups=state.activeGroup?[state.activeGroup]:[];
-  bulkShowFiltered=false;bulkSavedMap={};bulkAlsoSentence=false;bulkSentenceEn='';bulkSentenceSaved=false;
+  bulkOverrides={};bulkExpanded=null;bulkShowFiltered=false;bulkAlsoSentence=false;bulkSentenceEn='';
   bulkSeq++;bulkLoading=false;returnToAddAfterGroup=false;
  }
  function isMultiInput(text){
@@ -644,6 +644,15 @@
   if(!m)return '';
   return `<div class="hp-match-hint">Matches existing ${esc(sourceName(m))} card (${esc(m.p)}) — saving links this card without duplicating.</div>`;
  }
+ function effectiveBulkGroups(hanzi){
+  const raw=Object.prototype.hasOwnProperty.call(bulkOverrides,hanzi)?bulkOverrides[hanzi]:bulkGroups;
+  return raw.filter(id=>state.groups.some(g=>g.id===id));
+ }
+ function colSummaryLabel(ids){
+  const names=ids.map(id=>state.groups.find(g=>g.id===id)?.name).filter(Boolean);
+  if(!names.length)return 'Pocket only';
+  return names.length===1?names[0]:`${names[0]} +${names.length-1}`;
+ }
  function renderAddBody(){
   if(!isMultiInput(addInputText)){
    const matched=addInputText.trim()?byHanzi.get(addInputText.trim()):null;
@@ -660,26 +669,43 @@
   const hidden=bulkCandidates.filter(c=>c.filtered);
   const selCount=[...bulkSelected].filter(h=>bulkCandidates.some(c=>c.h===h)).length;
   const showSentOpt=looksLikeSentence(addInputText);
-  const wantSent=showSentOpt&&bulkAlsoSentence&&!bulkSentenceSaved;
+  const wantSent=showSentOpt&&bulkAlsoSentence;
   const canSubmit=selCount>0||wantSent;
-  const submitLabel=selCount>0&&wantSent?`Add ${selCount} ${selCount===1?'word':'words'} + sentence`
-   :selCount>0?`Add ${selCount} ${selCount===1?'word':'words'}`
+  const submitLabel=selCount>0&&wantSent?`Save ${selCount} ${selCount===1?'word':'words'} + sentence`
+   :selCount>0?`Save ${selCount} ${selCount===1?'word':'words'}`
    :wantSent?'Save sentence only'
-   :'Select words to add';
+   :'Select words to save';
   const rowsHtml=visible.map(c=>{
    const idx=bulkCandidates.indexOf(c),checked=bulkSelected.has(c.h);
-   const savedCols=bulkSavedMap[c.h],already=Boolean(c.wordId&&state.saved.includes(c.wordId));
-   const badgeHtml=savedCols?.length?`<span class="hp-bulk-badge is-saved">✓ ${esc(savedCols.join(', '))}</span>`
+   const already=Boolean(c.wordId&&state.saved.includes(c.wordId));
+   const hasOvr=Object.prototype.hasOwnProperty.call(bulkOverrides,c.h);
+   const effIds=effectiveBulkGroups(c.h);
+   const expanded=checked&&bulkExpanded===c.h&&state.groups.length>0;
+   const rightHtml=checked&&state.groups.length
+    ?`<button type="button" class="hp-bulk-col-pill ${hasOvr?'is-override':''}" data-action="bulk-expand-${idx}" aria-expanded="${expanded}" title="Choose collection for ${esc(c.h)}">${esc(colSummaryLabel(effIds))} ▾</button>`
     :already?'<span class="hp-bulk-badge is-saved">In Pocket</span>'
     :`<span class="hp-bulk-badge">${esc(c.badge)}</span>`;
-   return `<button type="button" class="hp-bulk-row ${checked?'is-checked':''}" data-action="bulk-toggle-${idx}" aria-pressed="${checked}">
-    <span class="hp-bulk-box" aria-hidden="true">${checked?'✓':''}</span>
-    <span class="hp-bulk-info">
-     <span class="hp-bulk-head"><span class="hp-bulk-zh" lang="zh-Hans">${esc(c.h)}</span>${c.p?`<span class="hp-bulk-py">${esc(c.p)}</span>`:''}</span>
-     ${c.m?`<span class="hp-bulk-m">${esc(c.m)}</span>`:''}
-    </span>
-    ${badgeHtml}
-   </button>`;
+   const trayHtml=expanded?`<div class="hp-bulk-tray">
+     <span class="hp-bulk-tray-lbl">For <span lang="zh-Hans">${esc(c.h)}</span>:</span>
+     ${state.groups.map(g=>{
+      const on=effIds.includes(g.id);
+      return `<button type="button" class="hp-bulk-chip ${on?'is-jade':''}" data-action="bulk-ovr-${idx}:${esc(g.id)}" aria-pressed="${on}">${on?'✓ ':''}${esc(g.name)}</button>`;
+     }).join('')}
+     ${hasOvr?`<button type="button" class="hp-text" style="min-height:28px;font-size:11px;margin-left:auto" data-action="bulk-ovr-reset-${idx}">Use default</button>`:''}
+    </div>`:'';
+   return `<div class="hp-bulk-card ${checked?'is-checked':''}">
+    <div class="hp-bulk-top">
+     <button type="button" class="hp-bulk-main" data-action="bulk-toggle-${idx}" aria-pressed="${checked}">
+      <span class="hp-bulk-box" aria-hidden="true">${checked?'✓':''}</span>
+      <span class="hp-bulk-info">
+       <span class="hp-bulk-head"><span class="hp-bulk-zh" lang="zh-Hans">${esc(c.h)}</span>${c.p?`<span class="hp-bulk-py">${esc(c.p)}</span>`:''}</span>
+       ${c.m?`<span class="hp-bulk-m">${esc(c.m)}</span>`:''}
+      </span>
+     </button>
+     ${rightHtml}
+    </div>
+    ${trayHtml}
+   </div>`;
   }).join('');
   return `<div class="hp-row" style="margin:2px 0 6px">
     <span class="hp-eyebrow">Words found (${selCount} selected)</span>
@@ -689,19 +715,22 @@
    ${!bulkLoading&&!bulkCandidates.length?'<p class="hp-small">No Chinese words detected yet. Paste Chinese text or a word list above.</p>':''}
    ${hidden.length?`<button type="button" class="hp-bulk-filter-btn" data-action="bulk-toggle-filtered"><span>${bulkShowFiltered?'Hide':'Show'} ${hidden.length} basic ${hidden.length===1?'word / number':'words & numbers'} (${esc(hidden.slice(0,5).map(c=>c.h).join(' · '))}${hidden.length>5?'…':''})</span><strong>${bulkShowFiltered?'Hide':'Show'}</strong></button>`:''}
    ${visible.length?`<div class="hp-bulk-list">${rowsHtml}</div>`:''}
-   <fieldset><legend>Save selected words to collection</legend>${checkboxes(bulkGroups)}</fieldset>
-   ${btn(icon('plus')+'New collection','new-group','hp-text')}
+   <div style="margin:12px 0 6px">
+    <div class="hp-row" style="margin-bottom:4px">
+     <span class="hp-eyebrow">Default collection${state.groups.length?' · tap any word pill to override':''}</span>
+     ${btn(icon('plus')+'New','new-group','hp-text','style="min-height:30px"')}
+    </div>
+    ${state.groups.length?`<div class="hp-bulk-chips">${state.groups.map(g=>{
+     const on=bulkGroups.includes(g.id);
+     return `<button type="button" class="hp-bulk-chip ${on?'is-on':''}" data-action="bulk-defcol-${esc(g.id)}" aria-pressed="${on}">${on?'✓ ':''}${esc(g.name)}</button>`;
+    }).join('')}</div>`:'<p class="hp-small">No collections yet — words will save to My Pocket, or tap + New above.</p>'}
+   </div>
    ${showSentOpt?`<div class="hp-bulk-sent-box">
-    ${bulkSentenceSaved?'<p class="hp-small" style="color:var(--hp-green);font-weight:600">✓ Sentence saved to your Sentence Pocket</p>'
-    :`<label class="hp-check" style="min-height:32px"><input type="checkbox" data-bulk-also-sent ${bulkAlsoSentence?'checked':''}><span>Also save this sentence to Sentence Pocket</span></label>
-      ${bulkAlsoSentence?`<div style="margin-top:8px"><label class="hp-field" style="margin-bottom:8px">English meaning (optional)<input name="sentenceEn" maxlength="240" value="${esc(bulkSentenceEn)}" placeholder="Type English or tap Translate online"></label>${isOnline()&&activeAiUrl()?btn(translating?'Translating…':'Translate online','bulk-translate-sent','hp-secondary',translating?'disabled':''):'<p class="hp-small">Offline — enter English manually if you like.</p>'}</div>`:''}`}
+    <label class="hp-check" style="min-height:32px"><input type="checkbox" data-bulk-also-sent ${bulkAlsoSentence?'checked':''}><span>Also save this sentence to Sentence Pocket</span></label>
+    ${bulkAlsoSentence?`<div style="margin-top:8px"><label class="hp-field" style="margin-bottom:8px">English meaning (optional)<input name="sentenceEn" maxlength="240" value="${esc(bulkSentenceEn)}" placeholder="Type English or tap Translate online"></label>${isOnline()&&activeAiUrl()?btn(translating?'Translating…':'Translate online','bulk-translate-sent','hp-secondary',translating?'disabled':''):'<p class="hp-small">Offline — enter English manually if you like.</p>'}</div>`:''}
    </div>`:''}
    <p data-form-error role="alert"></p>
-   <div style="display:flex;gap:8px;margin-top:6px">
-    <button type="submit" class="hp-primary" style="flex:1" ${canSubmit?'':'disabled'}>${submitLabel}</button>
-    ${btn('Done','close-modal','hp-secondary','style="width:auto;min-width:86px"')}
-   </div>
-   ${Object.keys(bulkSavedMap).length?'<p class="hp-small" style="margin-top:8px;text-align:center">Sentence stays open so you can add more words to another collection. Tap Done when finished.</p>':''}`;
+   <button type="submit" class="hp-primary" ${canSubmit?'':'disabled'}>${submitLabel}</button>`;
  }
  function refreshAddBody(){
   const body=app.querySelector('[data-add-body]');if(!body)return;
@@ -713,7 +742,7 @@
   addInputText=String(rawText??'');
   const nowMulti=isMultiInput(addInputText);
   if(!nowMulti){
-   bulkCandidates=[];bulkSelected.clear();bulkLoading=false;
+   bulkCandidates=[];bulkSelected.clear();bulkOverrides={};bulkExpanded=null;bulkLoading=false;
    if(wasMulti){refreshAddBody();return;}
    const hint=app.querySelector('[data-match-hint]');if(hint)hint.innerHTML=matchHintHtml(addInputText);
    const matched=addInputText.trim()?byHanzi.get(addInputText.trim()):null;
@@ -724,12 +753,12 @@
    }
    return;
   }
-  if(!wasMulti){bulkSavedMap={};bulkSentenceSaved=false;}
+  if(!wasMulti){bulkOverrides={};bulkExpanded=null;}
   bulkLoading=true;refreshAddBody();
   const candidates=ling?await ling.extractImportCandidates(addInputText,byHanzi,config.lookup):[];
   if(seq!==bulkSeq||modal!=='new-word')return;
   bulkCandidates=candidates;bulkLoading=false;
-  bulkSelected=new Set(candidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+  bulkSelected=new Set(candidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
   refreshAddBody();
  }
 
@@ -738,7 +767,7 @@
   if(modal==='settings'){
    // Clean Settings — no technical Cloudflare Worker URL clutter!
    title='Settings';
-   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.0')} · Refined Editorial</p>
+   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.1')} · Refined Editorial</p>
     <h3 style="margin:18px 0 8px">Appearance</h3>
     <div class="hp-switch" style="margin:6px 0 14px">${[['light','Light'],['dark','Dark'],['system','System']].map(([t,lbl])=>btn(lbl,'set-theme-'+t,'',`aria-pressed="${state.theme===t}"`)).join('')}</div>
     <h3 style="margin:20px 0 8px">Offline &amp; updates</h3>
@@ -1073,20 +1102,52 @@
    await commit(next,()=>{message='Saved to your Sentence Pocket!';});return;
   }
 
-  // Unified Add Words (Approach B) Actions
+  // Unified Add Words (Approach A) Actions
   if(a.startsWith('bulk-toggle-')){
    if(a==='bulk-toggle-filtered'){bulkShowFiltered=!bulkShowFiltered;refreshAddBody();return;}
    const idx=Number(a.slice(12)),cand=bulkCandidates[idx];
-   if(cand){bulkSelected.has(cand.h)?bulkSelected.delete(cand.h):bulkSelected.add(cand.h);refreshAddBody();}
+   if(cand){
+    if(bulkSelected.has(cand.h)){bulkSelected.delete(cand.h);if(bulkExpanded===cand.h)bulkExpanded=null;}
+    else bulkSelected.add(cand.h);
+    refreshAddBody();
+   }
+   return;
+  }
+  if(a.startsWith('bulk-expand-')){
+   const idx=Number(a.slice(12)),cand=bulkCandidates[idx];
+   if(cand){bulkExpanded=bulkExpanded===cand.h?null:cand.h;refreshAddBody();}
+   return;
+  }
+  if(a.startsWith('bulk-defcol-')){
+   const gid=a.slice(12);
+   bulkGroups=bulkGroups.includes(gid)?bulkGroups.filter(id=>id!==gid):[...bulkGroups,gid];
+   refreshAddBody();return;
+  }
+  if(a.startsWith('bulk-ovr-reset-')){
+   const idx=Number(a.slice(15)),cand=bulkCandidates[idx];
+   if(cand){delete bulkOverrides[cand.h];refreshAddBody();}
+   return;
+  }
+  if(a.startsWith('bulk-ovr-')){
+   const rest=a.slice(9),sep=rest.indexOf(':');
+   if(sep>0){
+    const idx=Number(rest.slice(0,sep)),gid=rest.slice(sep+1),cand=bulkCandidates[idx];
+    if(cand){
+     const cur=new Set(effectiveBulkGroups(cand.h));
+     cur.has(gid)?cur.delete(gid):cur.add(gid);
+     bulkOverrides[cand.h]=[...cur];
+     refreshAddBody();
+    }
+   }
    return;
   }
   if(a==='bulk-select-all'){
    const pool=bulkShowFiltered?bulkCandidates:bulkCandidates.filter(c=>!c.filtered);
-   bulkSelected=new Set(pool.filter(c=>!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+   bulkSelected=new Set(pool.filter(c=>!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
    if(!bulkSelected.size)bulkSelected=new Set(pool.map(c=>c.h));
    refreshAddBody();return;
   }
-  if(a==='bulk-select-none'){bulkSelected.clear();refreshAddBody();return;}
+  if(a==='bulk-select-none'){bulkSelected.clear();bulkExpanded=null;refreshAddBody();return;}
   if(a==='bulk-translate-sent'){
    const zhText=addInputText.trim();if(!zhText)return;
    translating=true;refreshAddBody();
@@ -1206,23 +1267,25 @@
      addInputText=rawHanzi;
      if(!bulkCandidates.length&&ling){
       bulkCandidates=await ling.extractImportCandidates(rawHanzi,byHanzi,config.lookup);
-      if(!bulkSelected.size)bulkSelected=new Set(bulkCandidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))&&!bulkSavedMap[c.h]).map(c=>c.h));
+      if(!bulkSelected.size)bulkSelected=new Set(bulkCandidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
      }
      const chosen=bulkCandidates.filter(c=>bulkSelected.has(c.h));
-     const wantSent=looksLikeSentence(rawHanzi)&&bulkAlsoSentence&&!bulkSentenceSaved;
-     if(!chosen.length&&!wantSent)throw new Error('Select at least one word (or check Save sentence) to add.');
-     const colLabels=groupIds.length?groupIds.map(id=>next.groups.find(g=>g.id===id)?.name).filter(Boolean):['My Pocket'];
-     const newWords=[],sentEn=String(f.get('sentenceEn')??bulkSentenceEn).trim();
+     const wantSent=looksLikeSentence(rawHanzi)&&bulkAlsoSentence;
+     if(!chosen.length&&!wantSent)throw new Error('Select at least one word (or check Save sentence) to save.');
+     const newWords=[],usedColNames=new Set(),sentEn=String(f.get('sentenceEn')??bulkSentenceEn).trim();
      bulkSentenceEn=sentEn;
      for(const c of chosen){
+      const wordCols=effectiveBulkGroups(c.h);
       let w=(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
       if(!w){
        w={id:'personal-'+crypto.randomUUID(),h:c.h,p:c.p||c.h,m:c.fullMeaning||c.m||'Saved from pasted text',zh:looksLikeSentence(rawHanzi)?rawHanzi:'',en:sentEn,source:'personal'};
        next.customWords.push(w);newWords.push(w);
       }
       if(!next.saved.includes(w.id))next.saved.push(w.id);
-      if(groupIds.length)next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];
-      c.wordId=w.id;
+      if(wordCols.length){
+       next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...wordCols])];
+       for(const gid of wordCols){const name=next.groups.find(g=>g.id===gid)?.name;if(name)usedColNames.add(name);}
+      }
      }
      if(wantSent&&!next.sentences.some(s=>s.zh.trim()===rawHanzi)){
       const py=ling?await ling.autoPinyin(rawHanzi,byHanzi,config.lookup):'';
@@ -1230,12 +1293,10 @@
      }
      done=()=>{
       for(const w of newWords){words.push(w);byId.set(w.id,w);if(!byHanzi.has(w.h))byHanzi.set(w.h,w);}
-      for(const c of chosen)bulkSavedMap[c.h]=[...new Set([...(bulkSavedMap[c.h]??[]),...colLabels])];
-      bulkSelected.clear();bulkGroups=[];
-      if(wantSent){bulkSentenceSaved=true;bulkAlsoSentence=false;}
-      modal='new-word';
-      message=chosen.length&&wantSent?`Added ${chosen.length} ${chosen.length===1?'word':'words'} to ${colLabels.join(', ')} + saved sentence.`
-       :chosen.length?`Added ${chosen.length} ${chosen.length===1?'word':'words'} to ${colLabels.join(', ')}.`
+      const colText=usedColNames.size?[...usedColNames].join(', '):'My Pocket';
+      resetAddPanel();modal=null;
+      message=chosen.length&&wantSent?`Saved ${chosen.length} ${chosen.length===1?'word':'words'} (${colText}) + sentence.`
+       :chosen.length?`Saved ${chosen.length} ${chosen.length===1?'word':'words'} to ${colText}.`
        :'Sentence saved to your Sentence Pocket.';
      };
     }else{
