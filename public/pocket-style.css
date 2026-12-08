@@ -352,7 +352,8 @@ html.hp-study-active,html.hp-study-active body{height:100%;overflow:hidden;overs
 #hp-stem-demo .hp-bulk-m{font-size:11px;color:var(--hp-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 #hp-stem-demo .hp-bulk-badge{font-size:10px;font-weight:600;padding:3px 8px;border-radius:999px;background:var(--hp-wash);color:var(--hp-muted);flex:none;max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #hp-stem-demo .hp-bulk-badge.is-saved{background:var(--hp-sage);color:var(--hp-green)}
-#hp-stem-demo .hp-bulk-col-pill{font-size:11px;font-weight:600;padding:5px 9px;border-radius:999px;border:1px solid var(--hp-line);background:var(--hp-wash);color:var(--hp-ink);flex:none;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hp-stem-demo .hp-bulk-col-pill{font-size:11px;font-weight:600;padding:5px 9px;border-radius:999px;border:1px solid var(--hp-line);background:var(--hp-wash);color:var(--hp-ink);flex:none;max-width:138px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hp-stem-demo .hp-bulk-col-pill.is-saved{background:var(--hp-sage);color:var(--hp-green);border-color:transparent}
 #hp-stem-demo .hp-bulk-col-pill.is-override{background:var(--hp-sage);color:var(--hp-green);border-color:var(--hp-green)}
 #hp-stem-demo .hp-bulk-tray{padding:9px 11px;border-top:1px solid var(--hp-line);background:var(--hp-surface);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #hp-stem-demo .hp-bulk-tray-lbl{font-size:11px;font-weight:600;color:var(--hp-muted);margin-right:2px}

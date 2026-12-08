@@ -670,13 +670,20 @@
   if(!m)return '';
   return `<div class="hp-match-hint">Matches existing ${esc(sourceName(m))} card (${esc(m.p)}) — saving links this card without duplicating.</div>`;
  }
- function effectiveBulkGroups(hanzi){
-  const raw=Object.prototype.hasOwnProperty.call(bulkOverrides,hanzi)?bulkOverrides[hanzi]:bulkGroups;
-  return raw.filter(id=>state.groups.some(g=>g.id===id));
+ function savedGroupIds(savedCard){
+  return savedCard?(state.memberships[savedCard.id]??[]).filter(id=>state.groups.some(g=>g.id===id)):[];
  }
- function colSummaryLabel(ids){
+ function effectiveBulkGroups(hanzi){
+  if(Object.prototype.hasOwnProperty.call(bulkOverrides,hanzi)){
+   return bulkOverrides[hanzi].filter(id=>state.groups.some(g=>g.id===id));
+  }
+  const savedCard=findSavedByHanzi(hanzi);
+  if(savedCard)return savedGroupIds(savedCard);
+  return bulkGroups.filter(id=>state.groups.some(g=>g.id===id));
+ }
+ function colSummaryLabel(ids,emptyLabel='Pocket only'){
   const names=ids.map(id=>state.groups.find(g=>g.id===id)?.name).filter(Boolean);
-  if(!names.length)return 'Pocket only';
+  if(!names.length)return emptyLabel;
   return names.length===1?names[0]:`${names[0]} +${names.length-1}`;
  }
  function renderAddBody(){
@@ -703,21 +710,30 @@
    :'Select words to save';
   const rowsHtml=visible.map(c=>{
    const idx=bulkCandidates.indexOf(c),checked=bulkSelected.has(c.h);
-   const already=Boolean(findSavedByHanzi(c.h));
+   const savedCard=findSavedByHanzi(c.h),already=Boolean(savedCard);
    const hasOvr=Object.prototype.hasOwnProperty.call(bulkOverrides,c.h);
    const effIds=effectiveBulkGroups(c.h);
-   const expanded=checked&&bulkExpanded===c.h&&state.groups.length>0;
-   const rightHtml=checked&&state.groups.length
-    ?`<button type="button" class="hp-bulk-col-pill ${hasOvr?'is-override':''}" data-action="bulk-expand-${idx}" aria-expanded="${expanded}" title="Choose collection for ${esc(c.h)}">${esc(colSummaryLabel(effIds))} ▾</button>`
-    :already?'<span class="hp-bulk-badge is-saved">In Pocket</span>'
-    :`<span class="hp-bulk-badge">${esc(c.badge)}</span>`;
+   const savedDisplayIds=already&&!hasOvr&&checked&&!effIds.length&&bulkGroups.length?bulkGroups.filter(id=>state.groups.some(g=>g.id===id)):effIds;
+   const expanded=(checked||already)&&bulkExpanded===c.h&&state.groups.length>0;
+   let rightHtml='';
+   if(state.groups.length&&(checked||already)){
+    const pillText=already&&!hasOvr&&!checked
+     ?`✓ ${colSummaryLabel(effIds,'Pocket')} ▾`
+     :`${colSummaryLabel(savedDisplayIds,'Pocket only')} ▾`;
+    const pillCls=hasOvr?'is-override':already&&!checked?'is-saved':'';
+    rightHtml=`<button type="button" class="hp-bulk-col-pill ${pillCls}" data-action="bulk-expand-${idx}" aria-expanded="${expanded}" title="View or edit collections for ${esc(c.h)}">${esc(pillText)}</button>`;
+   }else if(already){
+    rightHtml='<span class="hp-bulk-badge is-saved">✓ Pocket</span>';
+   }else{
+    rightHtml=`<span class="hp-bulk-badge">${esc(c.badge)}</span>`;
+   }
    const trayHtml=expanded?`<div class="hp-bulk-tray">
-     <span class="hp-bulk-tray-lbl">For <span lang="zh-Hans">${esc(c.h)}</span>:</span>
+     <span class="hp-bulk-tray-lbl">${already?'Collections for':'For'} <span lang="zh-Hans">${esc(c.h)}</span>:</span>
      ${state.groups.map(g=>{
       const on=effIds.includes(g.id);
       return `<button type="button" class="hp-bulk-chip ${on?'is-jade':''}" data-action="bulk-ovr-${idx}:${esc(g.id)}" aria-pressed="${on}">${on?'✓ ':''}${esc(g.name)}</button>`;
      }).join('')}
-     ${hasOvr?`<button type="button" class="hp-text" style="min-height:28px;font-size:11px;margin-left:auto" data-action="bulk-ovr-reset-${idx}">Use default</button>`:''}
+     ${hasOvr?`<button type="button" class="hp-text" style="min-height:28px;font-size:11px;margin-left:auto" data-action="bulk-ovr-reset-${idx}">${already?'Reset':'Use default'}</button>`:''}
     </div>`:'';
    return `<div class="hp-bulk-card ${checked?'is-checked':''}">
     <div class="hp-bulk-top">
@@ -793,7 +809,7 @@
   if(modal==='settings'){
    // Clean Settings — no technical Cloudflare Worker URL clutter!
    title='Settings';
-   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.2')} · Refined Editorial</p>
+   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.3')} · Refined Editorial</p>
     <h3 style="margin:18px 0 8px">Appearance</h3>
     <div class="hp-switch" style="margin:6px 0 14px">${[['light','Light'],['dark','Dark'],['system','System']].map(([t,lbl])=>btn(lbl,'set-theme-'+t,'',`aria-pressed="${state.theme===t}"`)).join('')}</div>
     <h3 style="margin:20px 0 8px">Offline &amp; updates</h3>
@@ -1134,7 +1150,10 @@
    const idx=Number(a.slice(12)),cand=bulkCandidates[idx];
    if(cand){
     if(bulkSelected.has(cand.h)){bulkSelected.delete(cand.h);if(bulkExpanded===cand.h)bulkExpanded=null;}
-    else bulkSelected.add(cand.h);
+    else{
+     bulkSelected.add(cand.h);
+     if(findSavedByHanzi(cand.h)&&state.groups.length)bulkExpanded=cand.h;
+    }
     refreshAddBody();
    }
    return;
@@ -1151,7 +1170,11 @@
   }
   if(a.startsWith('bulk-ovr-reset-')){
    const idx=Number(a.slice(15)),cand=bulkCandidates[idx];
-   if(cand){delete bulkOverrides[cand.h];refreshAddBody();}
+   if(cand){
+    delete bulkOverrides[cand.h];
+    if(findSavedByHanzi(cand.h))bulkSelected.delete(cand.h);
+    refreshAddBody();
+   }
    return;
   }
   if(a.startsWith('bulk-ovr-')){
@@ -1162,6 +1185,7 @@
      const cur=new Set(effectiveBulkGroups(cand.h));
      cur.has(gid)?cur.delete(gid):cur.add(gid);
      bulkOverrides[cand.h]=[...cur];
+     bulkSelected.add(cand.h);
      refreshAddBody();
     }
    }
@@ -1301,17 +1325,27 @@
      const newWords=[],usedColNames=new Set(),sentEn=String(f.get('sentenceEn')??bulkSentenceEn).trim();
      bulkSentenceEn=sentEn;
      for(const c of chosen){
-      const wordCols=effectiveBulkGroups(c.h);
-      let w=findSavedByHanzi(c.h)||(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
+      const savedCard=findSavedByHanzi(c.h);
+      const hasOvr=Object.prototype.hasOwnProperty.call(bulkOverrides,c.h);
+      let w=savedCard||(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
       if(!w){
        w={id:'personal-'+crypto.randomUUID(),h:c.h,p:c.p||c.h,m:c.fullMeaning||c.m||'Saved from pasted text',zh:looksLikeSentence(rawHanzi)?rawHanzi:'',en:sentEn,source:'personal'};
        next.customWords.push(w);newWords.push(w);
       }
       if(!next.saved.includes(w.id))next.saved.push(w.id);
-      if(wordCols.length){
-       next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...wordCols])];
-       for(const gid of wordCols){const name=next.groups.find(g=>g.id===gid)?.name;if(name)usedColNames.add(name);}
+      let targetCols;
+      if(savedCard&&hasOvr){
+       targetCols=effectiveBulkGroups(c.h);
+       if(targetCols.length)next.memberships[w.id]=targetCols;
+       else delete next.memberships[w.id];
+      }else if(savedCard){
+       targetCols=[...new Set([...(next.memberships[w.id]??[]),...bulkGroups.filter(id=>next.groups.some(g=>g.id===id))])];
+       if(targetCols.length)next.memberships[w.id]=targetCols;
+      }else{
+       targetCols=effectiveBulkGroups(c.h);
+       if(targetCols.length)next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...targetCols])];
       }
+      for(const gid of targetCols){const name=next.groups.find(g=>g.id===gid)?.name;if(name)usedColNames.add(name);}
      }
      if(wantSent&&!next.sentences.some(s=>s.zh.trim()===rawHanzi)){
       const py=ling?await ling.autoPinyin(rawHanzi,byHanzi,config.lookup):'';

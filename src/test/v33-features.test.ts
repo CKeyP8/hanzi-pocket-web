@@ -339,12 +339,13 @@ describe('v3.5.1 Unified Add Words Panel (Approach A Per-Word Tagging + Smart Fi
   dom.window.close();
  });
 
- it('recognizes words already saved under a different deck ID (HSK vs CSCA) or Personal entry without duplicating',async()=>{
-  // Save 材料 under its HSK 4 ID (hsk2026-1061), even though CSCA STEM also has 材料 under csca-stem-8c9d10d7332b!
+ it('shows existing collections for saved words (across HSK/CSCA/Personal) and lets you add or remove them inline',async()=>{
+  // Save 材料 under its HSK 4 ID (hsk2026-1061) in Chemistry, even though CSCA STEM also has 材料 under csca-stem-8c9d10d7332b!
   const {dom,w,doc,saved,click}=await bootFull({
    saved:['hsk2026-1061','personal-custom-1'],
    customWords:[{id:'personal-custom-1',h:'咖啡',p:'kā fēi',m:'coffee',zh:'',en:'',source:'personal'}],
-   groups:[{id:'g-lab',name:'Lab'}]
+   groups:[{id:'g-chem',name:'Chemistry'},{id:'g-lab',name:'Lab'}],
+   memberships:{'hsk2026-1061':['g-chem']}
   });
   click('nav-pocket');
   click('new-word');
@@ -355,22 +356,28 @@ describe('v3.5.1 Unified Add Words Panel (Approach A Per-Word Tagging + Smart Fi
   await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-list')).not.toBeNull());
   const findCard=(hz:string)=>[...doc.querySelectorAll('.hp-bulk-card')].find(el=>el.querySelector('.hp-bulk-zh')?.textContent===hz) as HTMLElement;
 
-  // Both 材料 (HSK ID) and 咖啡 (Personal ID) must be recognized as In Pocket & left unchecked!
+  // 材料 shows its exact existing collection (✓ Chemistry) & 咖啡 shows ✓ Pocket — both unchecked initially
   expect(findCard('材料').classList.contains('is-checked')).toBe(false);
-  expect(findCard('材料').textContent).toContain('In Pocket');
+  expect(findCard('材料').querySelector('.hp-bulk-col-pill')?.textContent).toContain('✓ Chemistry');
   expect(findCard('咖啡').classList.contains('is-checked')).toBe(false);
-  expect(findCard('咖啡').textContent).toContain('In Pocket');
+  expect(findCard('咖啡').querySelector('.hp-bulk-col-pill')?.textContent).toContain('✓ Pocket');
 
-  // If user manually checks 材料 to add it to Lab, it must reuse hsk2026-1061 (no duplicate CSCA copy!)
+  // Tap 材料's pill -> opens tray showing Chemistry already checked; tap Chemistry to REMOVE it & tap Lab to ADD it!
   click('bulk-select-none');
-  (findCard('材料').querySelector('.hp-bulk-main') as HTMLButtonElement).click();
-  click('bulk-defcol-g-lab');
+  (findCard('材料').querySelector('.hp-bulk-col-pill') as HTMLButtonElement).click();
+  const tray=findCard('材料').querySelector('.hp-bulk-tray') as HTMLElement;
+  expect(tray).not.toBeNull();
+  expect(tray.querySelector('[data-action$=":g-chem"]')?.getAttribute('aria-pressed')).toBe('true');
+  expect(tray.querySelector('[data-action$=":g-lab"]')?.getAttribute('aria-pressed')).toBe('false');
+  (tray.querySelector('[data-action$=":g-chem"]') as HTMLButtonElement).click();
+  (findCard('材料').querySelector('.hp-bulk-tray [data-action$=":g-lab"]') as HTMLButtonElement).click();
+
   doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   await vi.waitFor(()=>expect(doc.querySelector('dialog[open]')).toBeNull());
 
   const finalState=saved.at(-1)?.state;
   expect(finalState.saved).toEqual(['hsk2026-1061','personal-custom-1']);
-  expect(finalState.memberships['hsk2026-1061']).toContain('g-lab');
+  expect(finalState.memberships['hsk2026-1061']).toEqual(['g-lab']);
   dom.window.close();
  });
 });
