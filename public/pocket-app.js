@@ -33,6 +33,30 @@
  let addInputText='',bulkCandidates=[],bulkSelected=new Set(),bulkGroups=[],bulkOverrides={},bulkExpanded=null,bulkShowFiltered=false,bulkAlsoSentence=false,bulkSentenceEn='',bulkSeq=0,bulkLoading=false,returnToAddAfterGroup=false;
 
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ function hanziVariants(text){
+  const s=String(text??'').normalize('NFKC').trim();
+  if(!s)return [];
+  const out=new Set([s]);
+  for(const part of s.split(/[\/／]/)){
+   const p=part.trim();if(!p)continue;
+   out.add(p);
+   if(/[（(]/.test(p)){
+    out.add(p.replace(/[（(][^）)]*[）)]/g,'').trim());
+    out.add(p.replace(/[（()）]/g,'').trim());
+   }
+  }
+  out.delete('');
+  return [...out];
+ }
+ function findSavedByHanzi(h){
+  const target=String(h??'').normalize('NFKC').trim();
+  if(!target)return null;
+  for(const id of state.saved){
+   const w=byId.get(id);
+   if(w&&(w.h===target||hanziVariants(w.h).includes(target)))return w;
+  }
+  return null;
+ }
  const icon=name=>`<i data-lucide="${name}" aria-hidden="true"></i>`;
  const btn=(text,action,cls='hp-primary',attrs='')=>`<button type="button" class="${cls}" data-action="${esc(action)}" ${attrs}>${text}</button>`;
  const object=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
@@ -392,8 +416,7 @@
 
   const alreadySaved=state.sentences.some(s=>s.zh.trim()===curSentence.zh.trim());
   const selTok=selectedTokenIdx!==null?sentenceTokens[selectedTokenIdx]:null;
-  const matchedExisting=selTok?(byHanzi.get(selTok.h)||(selTok.wordId?byId.get(selTok.wordId):null)):null;
-  const tokSaved=matchedExisting&&state.saved.includes(matchedExisting.id);
+  const tokSaved=Boolean(selTok&&findSavedByHanzi(selTok.h));
 
   return top+`
    <section class="hp-sentence-card" data-sentence-card aria-label="Sentence flashcard">
@@ -640,7 +663,10 @@
   return !isWordList;
  }
  function matchHintHtml(raw){
-  const t=String(raw??'').trim(),m=t?byHanzi.get(t):null;
+  const t=String(raw??'').trim();if(!t)return '';
+  const savedCard=findSavedByHanzi(t);
+  if(savedCard)return `<div class="hp-match-hint">Already in My Pocket (${esc(savedCard.p)}) — saving updates its collections without duplicating.</div>`;
+  const m=byHanzi.get(t);
   if(!m)return '';
   return `<div class="hp-match-hint">Matches existing ${esc(sourceName(m))} card (${esc(m.p)}) — saving links this card without duplicating.</div>`;
  }
@@ -677,7 +703,7 @@
    :'Select words to save';
   const rowsHtml=visible.map(c=>{
    const idx=bulkCandidates.indexOf(c),checked=bulkSelected.has(c.h);
-   const already=Boolean(c.wordId&&state.saved.includes(c.wordId));
+   const already=Boolean(findSavedByHanzi(c.h));
    const hasOvr=Object.prototype.hasOwnProperty.call(bulkOverrides,c.h);
    const effIds=effectiveBulkGroups(c.h);
    const expanded=checked&&bulkExpanded===c.h&&state.groups.length>0;
@@ -758,7 +784,7 @@
   const candidates=ling?await ling.extractImportCandidates(addInputText,byHanzi,config.lookup):[];
   if(seq!==bulkSeq||modal!=='new-word')return;
   bulkCandidates=candidates;bulkLoading=false;
-  bulkSelected=new Set(candidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
+  bulkSelected=new Set(candidates.filter(c=>!c.filtered&&!findSavedByHanzi(c.h)).map(c=>c.h));
   refreshAddBody();
  }
 
@@ -767,7 +793,7 @@
   if(modal==='settings'){
    // Clean Settings — no technical Cloudflare Worker URL clutter!
    title='Settings';
-   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.1')} · Refined Editorial</p>
+   content=`<p class="hp-small">Hanzi Pocket ${esc(config.version??'3.5.2')} · Refined Editorial</p>
     <h3 style="margin:18px 0 8px">Appearance</h3>
     <div class="hp-switch" style="margin:6px 0 14px">${[['light','Light'],['dark','Dark'],['system','System']].map(([t,lbl])=>btn(lbl,'set-theme-'+t,'',`aria-pressed="${state.theme===t}"`)).join('')}</div>
     <h3 style="margin:20px 0 8px">Offline &amp; updates</h3>
@@ -1016,7 +1042,7 @@
   if(a.startsWith('sentence-token-')){selectedTokenIdx=Number(a.slice(15));render();return;}
   if(a==='save-sentence-word'){
    const tok=selectedTokenIdx!==null?sentenceTokens[selectedTokenIdx]:null;if(!tok||tok.plain)return;
-   const existing=byHanzi.get(tok.h)||(tok.wordId?byId.get(tok.wordId):null);
+   const existing=findSavedByHanzi(tok.h)||byHanzi.get(tok.h)||(tok.wordId?byId.get(tok.wordId):null);
    const next=structuredClone(state);
    let target=existing;
    if(!target){
@@ -1143,7 +1169,7 @@
   }
   if(a==='bulk-select-all'){
    const pool=bulkShowFiltered?bulkCandidates:bulkCandidates.filter(c=>!c.filtered);
-   bulkSelected=new Set(pool.filter(c=>!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
+   bulkSelected=new Set(pool.filter(c=>!findSavedByHanzi(c.h)).map(c=>c.h));
    if(!bulkSelected.size)bulkSelected=new Set(pool.map(c=>c.h));
    refreshAddBody();return;
   }
@@ -1267,7 +1293,7 @@
      addInputText=rawHanzi;
      if(!bulkCandidates.length&&ling){
       bulkCandidates=await ling.extractImportCandidates(rawHanzi,byHanzi,config.lookup);
-      if(!bulkSelected.size)bulkSelected=new Set(bulkCandidates.filter(c=>!c.filtered&&!(c.wordId&&state.saved.includes(c.wordId))).map(c=>c.h));
+      if(!bulkSelected.size)bulkSelected=new Set(bulkCandidates.filter(c=>!c.filtered&&!findSavedByHanzi(c.h)).map(c=>c.h));
      }
      const chosen=bulkCandidates.filter(c=>bulkSelected.has(c.h));
      const wantSent=looksLikeSentence(rawHanzi)&&bulkAlsoSentence;
@@ -1276,7 +1302,7 @@
      bulkSentenceEn=sentEn;
      for(const c of chosen){
       const wordCols=effectiveBulkGroups(c.h);
-      let w=(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
+      let w=findSavedByHanzi(c.h)||(c.wordId&&byId.get(c.wordId))||byHanzi.get(c.h)||next.customWords.find(v=>v.h===c.h)||null;
       if(!w){
        w={id:'personal-'+crypto.randomUUID(),h:c.h,p:c.p||c.h,m:c.fullMeaning||c.m||'Saved from pasted text',zh:looksLikeSentence(rawHanzi)?rawHanzi:'',en:sentEn,source:'personal'};
        next.customWords.push(w);newWords.push(w);
@@ -1302,7 +1328,8 @@
     }else{
      const h=rawHanzi.replace(/\s+/g,''),p=String(f.get('pinyin')??'').trim(),m=String(f.get('meaning')??'').trim();
      if(!h||h.length>100||!/[\p{Script=Han}]/u.test(h)||!p||p.length>300||!m||m.length>2000)throw new Error('Enter Chinese characters, pinyin and a meaning.');
-     let w=editingWord?byId.get(editingWord):words.find(v=>v.h===h&&(v.p===p||cleanM(v.m)===cleanM(m)));if(!w)w={id:'personal-'+crypto.randomUUID(),h,p,m,zh:'',en:'',source:'personal'};
+     const savedMatch=!editingWord?findSavedByHanzi(h):null;
+     let w=editingWord?byId.get(editingWord):(savedMatch&&(savedMatch.p===p||cleanM(savedMatch.m)===cleanM(m))?savedMatch:words.find(v=>v.h===h&&(v.p===p||cleanM(v.m)===cleanM(m))));if(!w)w={id:'personal-'+crypto.randomUUID(),h,p,m,zh:'',en:'',source:'personal'};
      if(editingWord){const old=byId.get(editingWord);if(!old)throw new Error('This word no longer exists.');if(old.source==='personal')w={...old,h,p,m};else if(old.h!==h||old.p!==p||old.m!==m){w={id:crypto.randomUUID(),h,p,m,source:'personal'};next.saved=next.saved.map(id=>id===old.id?w.id:id);next.memberships[w.id]=next.memberships[old.id]??[];delete next.memberships[old.id];for(const mode of ['normal','dictation']){const prior=next.progress[old.source+':'+mode+':'+old.id];if(prior)next.progress['personal:'+mode+':'+w.id]=structuredClone(prior);}}}
      if(w.source==='personal'){next.customWords=next.customWords.filter(v=>v.id!==w.id);next.customWords.push(w);}
      if(!next.saved.includes(w.id))next.saved.push(w.id);next.memberships[w.id]=[...new Set([...(next.memberships[w.id]??[]),...groupIds])];

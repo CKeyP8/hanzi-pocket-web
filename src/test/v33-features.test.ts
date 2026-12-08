@@ -338,4 +338,39 @@ describe('v3.5.1 Unified Add Words Panel (Approach A Per-Word Tagging + Smart Fi
   expect(chemMembers.some(id=>dailyMembers.includes(id))).toBe(false);
   dom.window.close();
  });
+
+ it('recognizes words already saved under a different deck ID (HSK vs CSCA) or Personal entry without duplicating',async()=>{
+  // Save 材料 under its HSK 4 ID (hsk2026-1061), even though CSCA STEM also has 材料 under csca-stem-8c9d10d7332b!
+  const {dom,w,doc,saved,click}=await bootFull({
+   saved:['hsk2026-1061','personal-custom-1'],
+   customWords:[{id:'personal-custom-1',h:'咖啡',p:'kā fēi',m:'coffee',zh:'',en:'',source:'personal'}],
+   groups:[{id:'g-lab',name:'Lab'}]
+  });
+  click('nav-pocket');
+  click('new-word');
+  const ta=doc.querySelector('form[data-form="word"] textarea[name="hanzi"]') as HTMLTextAreaElement;
+  ta.value='我们需要新的材料，然后去喝咖啡。';
+  ta.dispatchEvent(new w.Event('input',{bubbles:true}));
+
+  await vi.waitFor(()=>expect(doc.querySelector('.hp-bulk-list')).not.toBeNull());
+  const findCard=(hz:string)=>[...doc.querySelectorAll('.hp-bulk-card')].find(el=>el.querySelector('.hp-bulk-zh')?.textContent===hz) as HTMLElement;
+
+  // Both 材料 (HSK ID) and 咖啡 (Personal ID) must be recognized as In Pocket & left unchecked!
+  expect(findCard('材料').classList.contains('is-checked')).toBe(false);
+  expect(findCard('材料').textContent).toContain('In Pocket');
+  expect(findCard('咖啡').classList.contains('is-checked')).toBe(false);
+  expect(findCard('咖啡').textContent).toContain('In Pocket');
+
+  // If user manually checks 材料 to add it to Lab, it must reuse hsk2026-1061 (no duplicate CSCA copy!)
+  click('bulk-select-none');
+  (findCard('材料').querySelector('.hp-bulk-main') as HTMLButtonElement).click();
+  click('bulk-defcol-g-lab');
+  doc.querySelector('form[data-form="word"]')?.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await vi.waitFor(()=>expect(doc.querySelector('dialog[open]')).toBeNull());
+
+  const finalState=saved.at(-1)?.state;
+  expect(finalState.saved).toEqual(['hsk2026-1061','personal-custom-1']);
+  expect(finalState.memberships['hsk2026-1061']).toContain('g-lab');
+  dom.window.close();
+ });
 });

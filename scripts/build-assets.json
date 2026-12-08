@@ -132,8 +132,8 @@
     },
     {
       "path": "pocket-app.js",
-      "bytes": 122680,
-      "sha256": "0cabaeb7728d4c0026265c52a6536588c24f0c2e70a2242201b2f53c85aef9af"
+      "bytes": 123546,
+      "sha256": "f4496451106a0540e52e685829c961de457785ac9db396fd8c719608cb3fb309"
     },
     {
       "path": "pocket-lucide.js",
@@ -198,7 +198,7 @@
     {
       "path": "pocket-linguistics.js",
       "bytes": 10887,
-      "sha256": "f3ce0329822f1a0e0db38d9de70538ac866a5ce9f4b1416db08cf7a1c6a802ce"
+      "sha256": "449d7337d700805a36dd8314f9505712e1f2ceb8452b8b97f8b13c82069ab3ad"
     },
     {
       "path": "pocket-soup.js",

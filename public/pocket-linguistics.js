@@ -177,7 +177,7 @@
     continue;
    }
    let matched=null;
-   const maxLen=Math.min(4,chars.length-i);
+   const maxLen=Math.min(6,chars.length-i);
    for(let len=maxLen;len>=1;len--){
     const slice=chars.slice(i,i+len).join('');
     if(![...slice].every(isHan))continue;
